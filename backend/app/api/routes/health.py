@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session
 
 from backend.app.core.config import get_settings
 from backend.app.core.database import get_db
-from backend.app.core.deps import get_current_user
+from backend.app.core.deps import get_current_admin, get_current_user
+from backend.app.models.admin import Admin
 from backend.app.models.user import User
 from backend.app.schemas.ai import AiInferRequest
 from backend.app.services.ai_inference import get_ai_inference_service
@@ -28,7 +29,7 @@ def version() -> dict[str, str]:
 
 
 @router.get('/health/ai-state')
-def ai_state():
+def ai_state(_admin: Annotated[Admin, Depends(get_current_admin)]):
     path = Path(settings.storage_path) / 'logs' / 'last_ai_state.json'
     if not path.exists():
         return {

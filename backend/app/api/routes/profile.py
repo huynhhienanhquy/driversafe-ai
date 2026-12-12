@@ -8,7 +8,7 @@ from backend.app.core.deps import get_current_user
 from backend.app.core.security import get_password_hash, verify_password
 from backend.app.models.user import User
 from backend.app.schemas.common import MessageResponse
-from backend.app.schemas.setting import SettingOut, SettingUpdate
+from backend.app.schemas.setting import ProfileSettingOut, SettingOut, SettingUpdate
 from backend.app.schemas.user import PasswordChangeRequest, UserOut, UserUpdate
 from backend.app.services.settings_service import SettingsService
 from backend.app.services.user_admin_sync import sync_admin_record
@@ -49,12 +49,20 @@ def change_password(
     return MessageResponse(message='Đổi mật khẩu thành công. Vui lòng đăng nhập lại.')
 
 
-@router.get('/settings', response_model=SettingOut)
+@router.get('/settings', response_model=ProfileSettingOut)
 def get_my_settings(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    return SettingsService.get_or_create_user_settings(db, current_user.id)
+    setting = SettingsService.get_or_create_user_settings(db, current_user.id)
+    return ProfileSettingOut(
+        **SettingOut.model_validate(setting).model_dump(),
+        profile_auto_send_enabled=current_user.auto_send_enabled,
+    )
 
 
-@router.put('/settings', response_model=SettingOut)
+@router.put('/settings', response_model=ProfileSettingOut)
 def update_my_settings(payload: SettingUpdate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     setting = SettingsService.get_or_create_user_settings(db, current_user.id)
-    return SettingsService.update_settings(db, setting, payload)
+    updated = SettingsService.update_settings(db, setting, payload)
+    return ProfileSettingOut(
+        **SettingOut.model_validate(updated).model_dump(),
+        profile_auto_send_enabled=current_user.auto_send_enabled,
+    )

@@ -1,4 +1,4 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   CarFront,
@@ -13,6 +13,8 @@ import {
 import { apiClient } from '../../api/client';
 import { AlertBanner } from '../../components/AlertBanner';
 import { getApiErrorMessage } from '../../utils/apiError';
+import { useAsyncAction } from '../../utils/useAsyncAction';
+import { validatePasswordStrength, validPhone } from '../../utils/userValidation';
 
 interface RegisterForm {
   full_name: string;
@@ -38,30 +40,19 @@ const initialForm: RegisterForm = {
   auto_send_enabled: false,
 };
 
-function extractErrorMessage(error: unknown): string {
-  return getApiErrorMessage(error, 'Đăng ký thất bại. Kiểm tra lại thông tin.');
-}
-
 function validateRegisterForm(form: RegisterForm) {
-  if (!/[A-Z]/.test(form.password)) {
-    return 'Mật khẩu phải có ít nhất 1 chữ hoa.';
+  if (!form.full_name || !form.emergency_contact_name) {
+    return 'Vui lòng nhập họ tên và tên người liên hệ khẩn cấp.';
   }
-  if (!/[a-z]/.test(form.password)) {
-    return 'Mật khẩu phải có ít nhất 1 chữ thường.';
+  const passwordError = validatePasswordStrength(form.password);
+  if (passwordError) return passwordError;
+  if (!/^[0-9+]{9,20}$/.test(form.cccd)) {
+    return 'CCCD phải có từ 9 đến 20 ký tự, chỉ gồm chữ số hoặc dấu +.';
   }
-  if (!/[0-9]/.test(form.password)) {
-    return 'Mật khẩu phải có ít nhất 1 chữ số.';
-  }
-  if (!/[^A-Za-z0-9]/.test(form.password)) {
-    return 'Mật khẩu phải có ít nhất 1 ký tự đặc biệt.';
-  }
-  if (!/^[0-9+]{6,20}$/.test(form.cccd.trim())) {
-    return 'CCCD chỉ được chứa chữ số hoặc dấu +, độ dài từ 6 đến 20 ký tự.';
-  }
-  if (!/^[0-9+]{6,20}$/.test(form.phone.trim())) {
+  if (!validPhone(form.phone)) {
     return 'Số điện thoại chỉ được chứa chữ số hoặc dấu +, độ dài từ 6 đến 20 ký tự.';
   }
-  if (!/^[0-9+]{6,20}$/.test(form.emergency_contact_phone.trim())) {
+  if (!validPhone(form.emergency_contact_phone)) {
     return 'Số điện thoại khẩn cấp chỉ được chứa chữ số hoặc dấu +, độ dài từ 6 đến 20 ký tự.';
   }
   return null;
@@ -71,53 +62,55 @@ export function RegisterPage() {
   const navigate = useNavigate();
   const [form, setForm] = useState<RegisterForm>(initialForm);
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const registration = useAsyncAction();
+  const requestRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => requestRef.current?.abort(), []);
 
   function updateField<K extends keyof RegisterForm>(key: K, value: RegisterForm[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));
   }
 
-  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+  function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setError(null);
-    setSuccess(null);
-    setIsSubmitting(true);
+    void registration.run(async () => {
+      setError(null);
+      const normalizedForm: RegisterForm = {
+        ...form,
+        full_name: form.full_name.trim(),
+        email: form.email.trim().toLowerCase(),
+        cccd: form.cccd.trim(),
+        phone: form.phone.trim(),
+        emergency_contact_name: form.emergency_contact_name.trim(),
+        emergency_contact_phone: form.emergency_contact_phone.trim(),
+        vehicle_info: form.vehicle_info.trim(),
+      };
 
-    const normalizedForm: RegisterForm = {
-      ...form,
-      full_name: form.full_name.trim(),
-      email: form.email.trim().toLowerCase(),
-      password: form.password.trim(),
-      cccd: form.cccd.trim(),
-      phone: form.phone.trim(),
-      emergency_contact_name: form.emergency_contact_name.trim(),
-      emergency_contact_phone: form.emergency_contact_phone.trim(),
-      vehicle_info: form.vehicle_info.trim(),
-    };
+      const validationError = validateRegisterForm(normalizedForm);
+      if (validationError) {
+        setError(validationError);
+        return;
+      }
 
-    const validationError = validateRegisterForm(normalizedForm);
-    if (validationError) {
-      setError(validationError);
-      setIsSubmitting(false);
-      return;
-    }
-
-    try {
-      await apiClient.post('/auth/register', normalizedForm);
-      setSuccess('Đăng ký thành công. Hệ thống sẽ chuyển sang trang đăng nhập.');
-      setTimeout(() => navigate('/login'), 1200);
-    } catch (err: unknown) {
-      setError(extractErrorMessage(err));
-    } finally {
-      setIsSubmitting(false);
-    }
+      const request = new AbortController();
+      requestRef.current = request;
+      try {
+        await apiClient.post('/auth/register', normalizedForm, { signal: request.signal });
+        if (!request.signal.aborted) {
+          navigate('/login', { replace: true, state: { notice: 'Đăng ký thành công. Bạn có thể đăng nhập ngay.' } });
+        }
+      } catch (err: unknown) {
+        if (!request.signal.aborted) {
+          setError(getApiErrorMessage(err, 'Đăng ký thất bại. Kiểm tra lại thông tin.'));
+        }
+      }
+    });
   }
 
   return (
     <div className="px-4 py-8 md:px-8">
-      <div className="mx-auto grid min-h-[calc(100vh-4rem)] max-w-7xl items-start gap-8 lg:grid-cols-[0.86fr_1.14fr]">
-        <section className="space-y-6">
+      <div className="mx-auto grid min-h-[calc(100vh-4rem)] max-w-7xl grid-cols-1 items-start gap-8 lg:grid-cols-[minmax(0,0.86fr)_minmax(0,1.14fr)]">
+        <section className="order-2 space-y-6 lg:order-none">
           <div className="card overflow-hidden p-6 md:p-8">
             <div className="rounded-[28px] border border-white/10 bg-[linear-gradient(145deg,#07111f_0%,#10213f_100%)] p-6 text-white">
               <div className="flex items-start justify-between gap-4">
@@ -128,7 +121,7 @@ export function RegisterPage() {
                     Hoàn thiện thông tin cơ bản để hệ thống có thể theo dõi buồn ngủ, ghi nhận vị trí và gửi SOS khi cần thiết.
                   </p>
                 </div>
-                <div className="flex h-14 w-14 items-center justify-center rounded-3xl bg-white/10">
+                <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-3xl bg-white/10">
                   <ShieldPlus size={28} />
                 </div>
               </div>
@@ -164,7 +157,7 @@ export function RegisterPage() {
           </div>
         </section>
 
-        <section>
+        <main className="min-w-0">
           <form onSubmit={onSubmit} className="card overflow-hidden p-6 md:p-8">
             <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
               <div>
@@ -183,56 +176,54 @@ export function RegisterPage() {
               {error ? (
                 <AlertBanner level="danger" title="Không thể tạo tài khoản" description={error} />
               ) : null}
-              {success ? (
-                <AlertBanner level="success" title="Đăng ký thành công" description={success} />
-              ) : null}
             </div>
 
+            <fieldset disabled={registration.pending} aria-busy={registration.pending} className="min-w-0">
             <div className="mt-6 grid gap-4 md:grid-cols-2">
               <div>
-                <label className="label-shell">Họ tên</label>
+                <label className="label-shell" htmlFor="register-full-name">Họ tên</label>
                 <div className="relative">
                   <CircleUserRound size={18} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
-                  <input className="input-shell pl-14" placeholder="Nguyễn Văn A" value={form.full_name} onChange={(e) => updateField('full_name', e.target.value)} required />
+                  <input id="register-full-name" name="register-full-name" className="input-shell pl-11" placeholder="Nguyễn Văn A" autoComplete="name" value={form.full_name} onChange={(e) => updateField('full_name', e.target.value)} required />
                 </div>
               </div>
               <div>
-                <label className="label-shell">Email</label>
+                <label className="label-shell" htmlFor="register-email">Email</label>
                 <div className="relative">
                   <Mail size={18} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
-                  <input className="input-shell pl-14" placeholder="driver@example.com" type="email" value={form.email} onChange={(e) => updateField('email', e.target.value)} required />
+                  <input id="register-email" name="register-email" className="input-shell pl-11" placeholder="driver@example.com" type="email" autoComplete="email" value={form.email} onChange={(e) => updateField('email', e.target.value)} required />
                 </div>
               </div>
               <div>
-                <label className="label-shell">Mật khẩu</label>
-                <input className="input-shell" placeholder="Tối thiểu 8 ký tự" type="password" value={form.password} onChange={(e) => updateField('password', e.target.value)} minLength={8} required />
+                <label className="label-shell" htmlFor="register-password">Mật khẩu</label>
+                <input id="register-password" name="register-password" className="input-shell" placeholder="Tối thiểu 8 ký tự" type="password" autoComplete="new-password" maxLength={128} value={form.password} onChange={(e) => updateField('password', e.target.value)} minLength={8} required />
                 <p className="mt-2 text-xs text-slate-500">Cần có chữ hoa, chữ thường, số và ký tự đặc biệt.</p>
               </div>
               <div>
-                <label className="label-shell">CCCD</label>
-                <input className="input-shell" placeholder="Nhập số CCCD" value={form.cccd} onChange={(e) => updateField('cccd', e.target.value)} inputMode="numeric" required />
+                <label className="label-shell" htmlFor="register-cccd">CCCD</label>
+                <input id="register-cccd" name="register-cccd" minLength={9} maxLength={20} className="input-shell" placeholder="Nhập số CCCD" value={form.cccd} onChange={(e) => updateField('cccd', e.target.value)} inputMode="numeric" required />
               </div>
               <div>
-                <label className="label-shell">Số điện thoại</label>
+                <label className="label-shell" htmlFor="register-phone">Số điện thoại</label>
                 <div className="relative">
                   <Phone size={18} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
-                  <input className="input-shell pl-14" placeholder="09xxxxxxxx" value={form.phone} onChange={(e) => updateField('phone', e.target.value)} inputMode="numeric" required />
+                  <input id="register-phone" name="register-phone" type="tel" maxLength={20} className="input-shell pl-11" placeholder="09xxxxxxxx" value={form.phone} onChange={(e) => updateField('phone', e.target.value)} inputMode="numeric" required />
                 </div>
               </div>
               <div>
-                <label className="label-shell">Thông tin xe</label>
+                <label className="label-shell" htmlFor="register-vehicle">Thông tin xe</label>
                 <div className="relative">
                   <CarFront size={18} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
-                  <input className="input-shell pl-14" placeholder="Biển số, loại xe..." value={form.vehicle_info} onChange={(e) => updateField('vehicle_info', e.target.value)} />
+                  <input id="register-vehicle" name="register-vehicle" className="input-shell pl-11" placeholder="Biển số, loại xe..." value={form.vehicle_info} onChange={(e) => updateField('vehicle_info', e.target.value)} />
                 </div>
               </div>
               <div>
-                <label className="label-shell">Người liên hệ khẩn cấp</label>
-                <input className="input-shell" placeholder="Họ tên người liên hệ" value={form.emergency_contact_name} onChange={(e) => updateField('emergency_contact_name', e.target.value)} required />
+                <label className="label-shell" htmlFor="register-contact-name">Người liên hệ khẩn cấp</label>
+                <input id="register-contact-name" name="register-contact-name" className="input-shell" placeholder="Họ tên người liên hệ" value={form.emergency_contact_name} onChange={(e) => updateField('emergency_contact_name', e.target.value)} required />
               </div>
               <div>
-                <label className="label-shell">Số điện thoại khẩn cấp</label>
-                <input className="input-shell" placeholder="09xxxxxxxx" value={form.emergency_contact_phone} onChange={(e) => updateField('emergency_contact_phone', e.target.value)} inputMode="numeric" required />
+                <label className="label-shell" htmlFor="register-contact-phone">Số điện thoại khẩn cấp</label>
+                <input id="register-contact-phone" name="register-contact-phone" type="tel" maxLength={20} className="input-shell" placeholder="09xxxxxxxx" value={form.emergency_contact_phone} onChange={(e) => updateField('emergency_contact_phone', e.target.value)} inputMode="numeric" required />
               </div>
             </div>
 
@@ -245,12 +236,13 @@ export function RegisterPage() {
               <Link to="/login" className="text-sm font-semibold text-slate-600 underline-offset-4 hover:underline">
                 Quay lại đăng nhập
               </Link>
-              <button disabled={isSubmitting} className="primary-btn rounded-[24px] px-7 py-4 text-base disabled:cursor-not-allowed disabled:opacity-70">
-                {isSubmitting ? 'Đang xử lý...' : 'Tạo tài khoản'}
+              <button type="submit" className="primary-btn rounded-[24px] px-7 py-4 text-base">
+                {registration.pending ? 'Đang xử lý…' : 'Tạo tài khoản'}
               </button>
             </div>
+            </fieldset>
           </form>
-        </section>
+        </main>
       </div>
     </div>
   );

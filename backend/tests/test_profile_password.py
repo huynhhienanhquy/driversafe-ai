@@ -1,6 +1,9 @@
+from datetime import timedelta
+
 from backend.app.core.security import create_access_token, get_password_hash, verify_password
 from backend.app.models.admin import Admin
 from backend.app.models.user import User
+from backend.app.services.user_admin_sync import build_admin_username
 
 
 def _create_user(**overrides) -> User:
@@ -89,7 +92,7 @@ def test_change_password_syncs_admin_password_when_user_has_admin_role(client, d
     db_session.refresh(user)
 
     admin = Admin(
-        username='driver_admin_1',
+        username=build_admin_username(user),
         full_name=user.full_name,
         email=user.email,
         password_hash=user.password_hash,
@@ -118,3 +121,57 @@ def test_change_password_syncs_admin_password_when_user_has_admin_role(client, d
     assert verify_password('Driver@789', user.password_hash) is True
     assert verify_password('Driver@789', admin.password_hash) is True
     assert admin.session_version == 2
+
+
+def test_expired_session_returns_unauthorized(client, db_session):
+    user = _create_user()
+    db_session.add(user)
+    db_session.commit()
+    token = create_access_token(str(user.id), 'user', user.session_version, timedelta(seconds=-1))
+    response = client.get('/api/v1/profile/me', headers={'Authorization': f'Bearer {token}'})
+
+    assert response.status_code == 401
+    assert response.headers['www-authenticate'] == 'Bearer'
+
+
+def test_profile_settings_preserve_user_consent_as_a_separate_value(client, db_session):
+    user = _create_user(auto_send_enabled=False)
+    db_session.add(user)
+    db_session.commit()
+
+    response = client.put(
+        '/api/v1/profile/settings',
+        json={'auto_send_enabled': True},
+        headers=_auth_headers(user),
+    )
+
+    assert response.status_code == 200
+    assert response.json()['auto_send_enabled'] is True
+    assert response.json()['profile_auto_send_enabled'] is False
+
+
+def test_linked_password_change_leaves_independent_admin_unchanged(client, db_session):
+    user = _create_user(is_admin=True)
+    admin = Admin(
+        username='independent_admin',
+        full_name='Independent admin',
+        email=user.email,
+        password_hash=get_password_hash('Independent@123'),
+        role='super_admin',
+    )
+    db_session.add_all([user, admin])
+    db_session.commit()
+
+    response = client.put(
+        '/api/v1/profile/password',
+        json={
+            'current_password': 'Driver@123',
+            'new_password': 'Driver@456',
+            'confirm_new_password': 'Driver@456',
+        },
+        headers=_auth_headers(user),
+    )
+
+    assert response.status_code == 200
+    db_session.refresh(admin)
+    assert verify_password('Independent@123', admin.password_hash)

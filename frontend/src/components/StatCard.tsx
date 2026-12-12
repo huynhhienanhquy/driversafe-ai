@@ -24,7 +24,7 @@ export function StatCard({
     <article className="card group relative overflow-hidden p-5 transition-transform duration-200 hover:-translate-y-1">
       <div className={cx('absolute inset-0 bg-gradient-to-br opacity-90', toneSurface[tone])} />
       <div className="relative flex items-start justify-between gap-4">
-        <div className="space-y-3">
+        <div className="min-w-0 space-y-3 [overflow-wrap:anywhere]">
           <span className={cx('inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold uppercase tracking-[0.24em] ring-1', toneChip[tone])}>
             {title}
           </span>
@@ -33,7 +33,7 @@ export function StatCard({
             <p className="max-w-[18rem] text-sm leading-6 text-slate-600">{hint}</p>
           </div>
         </div>
-        <div className={cx('flex h-12 w-12 items-center justify-center rounded-2xl shadow-lg', toneIcon[tone])}>
+        <div className={cx('flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl shadow-lg', toneIcon[tone])}>
           <Icon size={22} />
         </div>
       </div>

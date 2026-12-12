@@ -1,6 +1,6 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useState } from 'react';
 
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BadgeCheck,
   CarFront,
@@ -16,6 +16,8 @@ import { apiClient } from '../../api/client';
 import { AlertBanner } from '../../components/AlertBanner';
 import { useAuthStore } from '../../store/auth';
 import { getApiErrorMessage } from '../../utils/apiError';
+import { useAsyncAction } from '../../utils/useAsyncAction';
+import { validatePasswordStrength, validPhone } from '../../utils/userValidation';
 
 interface UserProfile {
   id: number;
@@ -69,22 +71,6 @@ function getInitials(name: string) {
     .join('');
 }
 
-function validatePasswordStrength(password: string) {
-  if (!/[A-Z]/.test(password)) {
-    return 'Mật khẩu mới phải có ít nhất 1 chữ hoa.';
-  }
-  if (!/[a-z]/.test(password)) {
-    return 'Mật khẩu mới phải có ít nhất 1 chữ thường.';
-  }
-  if (!/[0-9]/.test(password)) {
-    return 'Mật khẩu mới phải có ít nhất 1 chữ số.';
-  }
-  if (!/[^A-Za-z0-9]/.test(password)) {
-    return 'Mật khẩu mới phải có ít nhất 1 ký tự đặc biệt.';
-  }
-  return null;
-}
-
 function validatePasswordForm(form: PasswordForm) {
   if (!form.current_password || !form.new_password || !form.confirm_new_password) {
     return 'Vui lòng nhập đầy đủ mật khẩu hiện tại, mật khẩu mới và xác nhận mật khẩu mới.';
@@ -104,37 +90,26 @@ function validatePasswordForm(form: PasswordForm) {
 
 export function ProfilePage() {
   const navigate = useNavigate();
-  const logout = useAuthStore((state) => state.logout);
-  const [form, setForm] = useState<ProfileForm>(emptyForm);
+  const queryClient = useQueryClient();
+  const [draft, setDraft] = useState<ProfileForm | null>(null);
   const [profileMessage, setProfileMessage] = useState<string | null>(null);
   const [profileMessageType, setProfileMessageType] = useState<'success' | 'error'>('success');
   const [passwordForm, setPasswordForm] = useState<PasswordForm>(emptyPasswordForm);
   const [passwordMessage, setPasswordMessage] = useState<string | null>(null);
-  const [passwordMessageType, setPasswordMessageType] = useState<'success' | 'error'>('success');
-  const [isSaving, setIsSaving] = useState(false);
-  const [isChangingPassword, setIsChangingPassword] = useState(false);
+  const updateProfile = useAsyncAction();
+  const updatePassword = useAsyncAction();
 
   const profileQuery = useQuery({
     queryKey: ['profile-me'],
-    queryFn: async () => (await apiClient.get<UserProfile>('/profile/me')).data,
-    retry: false,
+    queryFn: async ({ signal }) => (await apiClient.get<UserProfile>('/profile/me', { signal })).data,
   });
 
-  useEffect(() => {
-    if (!profileQuery.data) return;
-    setForm({
-      full_name: profileQuery.data.full_name ?? '',
-      cccd: profileQuery.data.cccd ?? '',
-      phone: profileQuery.data.phone ?? '',
-      email: profileQuery.data.email ?? '',
-      emergency_contact_name: profileQuery.data.emergency_contact_name ?? '',
-      emergency_contact_phone: profileQuery.data.emergency_contact_phone ?? '',
-      vehicle_info: profileQuery.data.vehicle_info ?? '',
-    });
-  }, [profileQuery.data]);
+  const profile = profileQuery.data;
+  const savedForm = profile ? { ...profile, vehicle_info: profile.vehicle_info ?? '' } : emptyForm;
+  const form = draft ?? savedForm;
 
   function updateField<K extends keyof ProfileForm>(key: K, value: ProfileForm[K]) {
-    setForm((prev) => ({ ...prev, [key]: value }));
+    setDraft((prev) => ({ ...(prev ?? savedForm), [key]: value }));
   }
 
   function updatePasswordField<K extends keyof PasswordForm>(key: K, value: PasswordForm[K]) {
@@ -142,18 +117,7 @@ export function ProfilePage() {
   }
 
   function resetForm() {
-    if (!profileQuery.data) {
-      return;
-    }
-    setForm({
-      full_name: profileQuery.data.full_name ?? '',
-      cccd: profileQuery.data.cccd ?? '',
-      phone: profileQuery.data.phone ?? '',
-      email: profileQuery.data.email ?? '',
-      emergency_contact_name: profileQuery.data.emergency_contact_name ?? '',
-      emergency_contact_phone: profileQuery.data.emergency_contact_phone ?? '',
-      vehicle_info: profileQuery.data.vehicle_info ?? '',
-    });
+    setDraft(null);
     setProfileMessage(null);
   }
 
@@ -162,61 +126,58 @@ export function ProfilePage() {
     setPasswordMessage(null);
   }
 
-  function getErrorMessage(error: unknown) {
-    return getApiErrorMessage(error, 'Không lưu được hồ sơ.');
+  function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!profile) return;
+    void updateProfile.run(async () => {
+      setProfileMessage(null);
+      const fullName = form.full_name.trim();
+      const contact = form.emergency_contact_name.trim();
+      if (!fullName || !contact || !validPhone(form.phone) || !validPhone(form.emergency_contact_phone)) {
+        setProfileMessageType('error');
+        setProfileMessage('Vui lòng nhập họ tên, người liên hệ khẩn cấp và số điện thoại hợp lệ.');
+        return;
+      }
+      try {
+        const response = await apiClient.put<UserProfile>('/profile/me', {
+          full_name: fullName,
+          phone: form.phone.trim(),
+          emergency_contact_name: contact,
+          emergency_contact_phone: form.emergency_contact_phone.trim(),
+          vehicle_info: form.vehicle_info.trim(),
+        });
+        await queryClient.cancelQueries({ queryKey: ['profile-me'] });
+        queryClient.setQueryData(['profile-me'], response.data);
+        setDraft(null);
+        setProfileMessageType('success');
+        setProfileMessage('Đã lưu thay đổi hồ sơ người lái.');
+      } catch (error: unknown) {
+        setProfileMessageType('error');
+        setProfileMessage(getApiErrorMessage(error, 'Không lưu được hồ sơ.'));
+      }
+    });
   }
 
-  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+  function onPasswordSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setProfileMessage(null);
-    setIsSaving(true);
+    void updatePassword.run(async () => {
+      setPasswordMessage(null);
+      const validationError = validatePasswordForm(passwordForm);
+      if (validationError) {
+        setPasswordMessage(validationError);
+        return;
+      }
 
-    try {
-      await apiClient.put('/profile/me', {
-        full_name: form.full_name,
-        phone: form.phone,
-        emergency_contact_name: form.emergency_contact_name,
-        emergency_contact_phone: form.emergency_contact_phone,
-        vehicle_info: form.vehicle_info,
-      });
-      setProfileMessageType('success');
-      setProfileMessage('Đã lưu thay đổi hồ sơ người lái.');
-      await profileQuery.refetch();
-    } catch (error: unknown) {
-      setProfileMessageType('error');
-      setProfileMessage(`Không lưu được hồ sơ: ${getErrorMessage(error)}`);
-    } finally {
-      setIsSaving(false);
-    }
-  }
-
-  async function onPasswordSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setPasswordMessage(null);
-
-    const validationError = validatePasswordForm(passwordForm);
-    if (validationError) {
-      setPasswordMessageType('error');
-      setPasswordMessage(validationError);
-      return;
-    }
-
-    setIsChangingPassword(true);
-    try {
-      const response = await apiClient.put('/profile/password', passwordForm);
-      setPasswordMessageType('success');
-      setPasswordMessage(response.data.message ?? 'Đổi mật khẩu thành công. Vui lòng đăng nhập lại.');
-      setPasswordForm(emptyPasswordForm);
-      window.setTimeout(() => {
-        logout();
-        navigate('/login');
-      }, 1200);
-    } catch (error: unknown) {
-      setPasswordMessageType('error');
-      setPasswordMessage(getApiErrorMessage(error, 'Không đổi được mật khẩu.'));
-    } finally {
-      setIsChangingPassword(false);
-    }
+      const token = useAuthStore.getState().token;
+      try {
+        const { data } = await apiClient.put<{ message: string }>('/profile/password', passwordForm);
+        if (useAuthStore.getState().token !== token) return;
+        useAuthStore.getState().logout({ notice: data.message });
+        navigate('/login', { replace: true, state: { notice: data.message } });
+      } catch (error: unknown) {
+        setPasswordMessage(getApiErrorMessage(error, 'Không đổi được mật khẩu.'));
+      }
+    });
   }
 
   return (
@@ -232,7 +193,7 @@ export function ProfilePage() {
                   Cập nhật thông tin cá nhân, liên hệ khẩn cấp và bảo vệ tài khoản để quy trình SOS luôn chính xác.
                 </p>
               </div>
-              <div className="flex h-16 w-16 items-center justify-center rounded-[24px] bg-white/10 text-xl font-semibold">
+              <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-[24px] bg-white/10 text-xl font-semibold">
                 {getInitials(form.full_name || 'TX')}
               </div>
             </div>
@@ -246,7 +207,7 @@ export function ProfilePage() {
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-1">
           <article className="card p-5">
             <div className="flex items-center gap-3">
-              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-950 text-white">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-slate-950 text-white">
                 <Mail size={20} />
               </div>
               <div>
@@ -257,7 +218,7 @@ export function ProfilePage() {
           </article>
           <article className="card p-5">
             <div className="flex items-center gap-3">
-              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-950 text-white">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-slate-950 text-white">
                 <CarFront size={20} />
               </div>
               <div>
@@ -268,7 +229,7 @@ export function ProfilePage() {
           </article>
           <article className="card p-5">
             <div className="flex items-center gap-3">
-              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-950 text-white">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-slate-950 text-white">
                 <ShieldCheck size={20} />
               </div>
               <div>
@@ -296,12 +257,16 @@ export function ProfilePage() {
           </div>
 
           <div className="mt-6 space-y-4">
+            {profileQuery.isPending ? <p role="status" className="text-sm text-slate-600">Đang tải hồ sơ…</p> : null}
             {profileQuery.isError ? (
+              <>
               <AlertBanner
                 level="danger"
                 title="Không tải được hồ sơ"
-                description="Dữ liệu tài khoản hiện tại chưa truy vấn được từ backend."
+                description={getApiErrorMessage(profileQuery.error, 'Dữ liệu tài khoản hiện tại chưa truy vấn được từ backend.')}
               />
+                <button type="button" className="ghost-btn" onClick={() => void profileQuery.refetch()}>Thử lại</button>
+              </>
             ) : null}
             {profileMessage ? (
               <AlertBanner
@@ -312,37 +277,38 @@ export function ProfilePage() {
             ) : null}
           </div>
 
+          <fieldset disabled={!profile || updateProfile.pending} aria-busy={updateProfile.pending} className="min-w-0">
           <div className="mt-6 grid gap-4 md:grid-cols-2">
             <div>
-              <label className="label-shell">Họ tên</label>
-              <input className="input-shell" value={form.full_name} onChange={(e) => updateField('full_name', e.target.value)} />
+              <label className="label-shell" htmlFor="profile-full-name">Họ tên</label>
+              <input id="profile-full-name" required name="profile-full-name" className="input-shell" value={form.full_name} onChange={(e) => updateField('full_name', e.target.value)} />
             </div>
             <div>
-              <label className="label-shell">CCCD</label>
-              <input className="input-shell cursor-not-allowed bg-slate-50 text-slate-500" value={form.cccd} readOnly />
+              <label className="label-shell" htmlFor="profile-cccd">CCCD</label>
+              <input id="profile-cccd" name="profile-cccd" className="input-shell cursor-not-allowed bg-slate-50 text-slate-500" value={form.cccd} readOnly />
             </div>
             <div>
-              <label className="label-shell">Số điện thoại</label>
+              <label className="label-shell" htmlFor="profile-phone">Số điện thoại</label>
               <div className="relative">
                 <Phone size={18} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input className="input-shell pl-11" value={form.phone} onChange={(e) => updateField('phone', e.target.value)} />
+                <input id="profile-phone" type="tel" maxLength={20} required name="profile-phone" className="input-shell pl-11" value={form.phone} onChange={(e) => updateField('phone', e.target.value)} />
               </div>
             </div>
             <div>
-              <label className="label-shell">Email</label>
-              <input className="input-shell cursor-not-allowed bg-slate-50 text-slate-500" value={form.email} readOnly />
+              <label className="label-shell" htmlFor="profile-email">Email</label>
+              <input id="profile-email" name="profile-email" className="input-shell cursor-not-allowed bg-slate-50 text-slate-500" value={form.email} readOnly />
             </div>
             <div>
-              <label className="label-shell">Liên hệ khẩn cấp</label>
-              <input className="input-shell" value={form.emergency_contact_name} onChange={(e) => updateField('emergency_contact_name', e.target.value)} />
+              <label className="label-shell" htmlFor="profile-contact-name">Liên hệ khẩn cấp</label>
+              <input id="profile-contact-name" required name="profile-contact-name" className="input-shell" value={form.emergency_contact_name} onChange={(e) => updateField('emergency_contact_name', e.target.value)} />
             </div>
             <div>
-              <label className="label-shell">Số điện thoại khẩn cấp</label>
-              <input className="input-shell" value={form.emergency_contact_phone} onChange={(e) => updateField('emergency_contact_phone', e.target.value)} />
+              <label className="label-shell" htmlFor="profile-contact-phone">Số điện thoại khẩn cấp</label>
+              <input id="profile-contact-phone" type="tel" maxLength={20} required name="profile-contact-phone" className="input-shell" value={form.emergency_contact_phone} onChange={(e) => updateField('emergency_contact_phone', e.target.value)} />
             </div>
             <div className="md:col-span-2">
-              <label className="label-shell">Thông tin xe</label>
-              <input className="input-shell" value={form.vehicle_info} onChange={(e) => updateField('vehicle_info', e.target.value)} />
+              <label className="label-shell" htmlFor="profile-vehicle">Thông tin xe</label>
+              <input id="profile-vehicle" name="profile-vehicle" className="input-shell" value={form.vehicle_info} onChange={(e) => updateField('vehicle_info', e.target.value)} />
             </div>
           </div>
 
@@ -350,10 +316,11 @@ export function ProfilePage() {
             <button type="button" onClick={resetForm} className="ghost-btn rounded-[24px] px-6 py-3">
               Hủy
             </button>
-            <button disabled={isSaving} className="primary-btn rounded-[24px] px-6 py-3 disabled:cursor-not-allowed disabled:opacity-70">
-              {isSaving ? 'Đang lưu...' : 'Lưu thay đổi'}
+            <button type="submit" className="primary-btn rounded-[24px] px-6 py-3">
+              {updateProfile.pending ? 'Đang lưu…' : 'Lưu thay đổi'}
             </button>
           </div>
+          </fieldset>
         </form>
 
         <form onSubmit={onPasswordSubmit} className="card p-6">
@@ -373,17 +340,18 @@ export function ProfilePage() {
           <div className="mt-6 space-y-4">
             {passwordMessage ? (
               <AlertBanner
-                level={passwordMessageType === 'error' ? 'danger' : 'success'}
-                title={passwordMessageType === 'error' ? 'Đổi mật khẩu thất bại' : 'Đổi mật khẩu thành công'}
+                level="danger"
+                title="Đổi mật khẩu thất bại"
                 description={passwordMessage}
               />
             ) : null}
           </div>
 
+          <fieldset disabled={updatePassword.pending} aria-busy={updatePassword.pending} className="min-w-0">
           <div className="mt-6 grid gap-4 md:grid-cols-2">
             <div className="md:col-span-2">
-              <label className="label-shell">Mật khẩu hiện tại</label>
-              <input
+              <label className="label-shell" htmlFor="profile-current-password">Mật khẩu hiện tại</label>
+              <input id="profile-current-password" minLength={8} maxLength={128} required name="profile-current-password"
                 className="input-shell"
                 type="password"
                 autoComplete="current-password"
@@ -392,8 +360,8 @@ export function ProfilePage() {
               />
             </div>
             <div>
-              <label className="label-shell">Mật khẩu mới</label>
-              <input
+              <label className="label-shell" htmlFor="profile-new-password">Mật khẩu mới</label>
+              <input id="profile-new-password" minLength={8} maxLength={128} required name="profile-new-password"
                 className="input-shell"
                 type="password"
                 autoComplete="new-password"
@@ -402,8 +370,8 @@ export function ProfilePage() {
               />
             </div>
             <div>
-              <label className="label-shell">Xác nhận mật khẩu mới</label>
-              <input
+              <label className="label-shell" htmlFor="profile-confirm-password">Xác nhận mật khẩu mới</label>
+              <input id="profile-confirm-password" minLength={8} maxLength={128} required name="profile-confirm-password"
                 className="input-shell"
                 type="password"
                 autoComplete="new-password"
@@ -422,12 +390,13 @@ export function ProfilePage() {
               Xóa form
             </button>
             <button
-              disabled={isChangingPassword}
+              type="submit"
               className="primary-btn rounded-[24px] px-6 py-3 disabled:cursor-not-allowed disabled:opacity-70"
             >
-              {isChangingPassword ? 'Đang cập nhật...' : 'Cập nhật mật khẩu'}
+              {updatePassword.pending ? 'Đang cập nhật…' : 'Cập nhật mật khẩu'}
             </button>
           </div>
+          </fieldset>
         </form>
       </div>
     </div>

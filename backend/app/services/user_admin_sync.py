@@ -9,6 +9,10 @@ def build_admin_username(user: User) -> str:
     return f'{prefix}_{user.id}'
 
 
+def is_linked_admin(admin: Admin, user: User) -> bool:
+    return admin.role == 'admin' and admin.username == build_admin_username(user)
+
+
 def sync_admin_record(
     db: Session,
     user: User,
@@ -17,6 +21,8 @@ def sync_admin_record(
     bump_session_version: bool = False,
 ) -> None:
     admin = db.query(Admin).filter(Admin.email == user.email).first()
+    if admin is not None and not is_linked_admin(admin, user):
+        return
     if user.is_admin:
         if admin is None:
             admin = Admin(
@@ -37,9 +43,7 @@ def sync_admin_record(
             admin.password_hash = user.password_hash
             if bump_session_version:
                 admin.session_version += 1
-        if admin.role not in {'admin', 'super_admin'}:
-            admin.role = 'admin'
         return
 
-    if admin is not None and admin.role != 'super_admin':
+    if admin is not None:
         admin.is_active = False

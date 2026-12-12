@@ -1,4 +1,5 @@
-import { FormEvent, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { type FormEvent, useState, type ReactNode } from 'react';
+import { useSearchParams } from 'react-router-dom';
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -18,6 +19,9 @@ import { AlertBanner } from '../../components/AlertBanner';
 import { EventTable, type EventTableColumn } from '../../components/EventTable';
 import { cx, toneChip, type UiTone } from '../../components/ui';
 import { getApiErrorMessage } from '../../utils/apiError';
+import { formatEventTime } from '../../utils/eventDate';
+import { useAsyncAction } from '../../utils/useAsyncAction';
+import { validPhone } from '../../utils/userValidation';
 
 const tabOptions = [
   { key: 'users', label: 'Người dùng', hint: 'Tài khoản và quyền', icon: UsersRound },
@@ -79,8 +83,6 @@ interface AgencyDraft {
   is_active: boolean;
 }
 
-interface AgencyCreateForm extends AgencyDraft {}
-
 interface SettingsRecord {
   ear_threshold: number;
   mar_threshold: number;
@@ -138,7 +140,7 @@ interface SystemLogRecord {
 
 const emptyRows: never[] = [];
 
-const emptyAgencyForm: AgencyCreateForm = {
+const emptyAgencyForm: AgencyDraft = {
   region_code: '',
   address: '',
   agency_name: '',
@@ -286,21 +288,51 @@ function toAgencyDraft(agency: AgencyRecord): AgencyDraft {
   };
 }
 
-function parseCoordinate(value: string) {
-  if (!value.trim()) {
-    return null;
+function coordinates(draft: AgencyDraft, existing?: AgencyRecord) {
+  const saved = existing && toAgencyDraft(existing);
+  if (saved?.latitude === draft.latitude && saved.longitude === draft.longitude) return {};
+
+  const lat = draft.latitude.trim();
+  const lon = draft.longitude.trim();
+  const latitude = lat ? Number(lat) : null;
+  const longitude = lon ? Number(lon) : null;
+  if ((latitude === null) !== (longitude === null) ||
+      (latitude !== null && (!Number.isFinite(latitude) || Math.abs(latitude) > 90)) ||
+      (longitude !== null && (!Number.isFinite(longitude) || Math.abs(longitude) > 180))) {
+    throw new Error('Nhập cả vĩ độ (−90 đến 90) và kinh độ (−180 đến 180), hoặc để trống cả hai.');
   }
-  const parsed = Number(value);
-  return Number.isNaN(parsed) ? null : parsed;
+
+  return {
+    ...(saved?.latitude !== draft.latitude ? { lat_min: latitude, lat_max: latitude } : {}),
+    ...(saved?.longitude !== draft.longitude ? { lon_min: longitude, lon_max: longitude } : {}),
+  };
+}
+
+function agencyFields(draft: AgencyDraft) {
+  const region_name = draft.address.trim();
+  const agency_name = draft.agency_name.trim();
+  const email = draft.email.trim();
+  const phone = draft.phone.trim();
+  if (!region_name || !agency_name || !email || !phone) {
+    throw new Error('Vui lòng nhập khu vực, tên cơ quan, email và số điện thoại.');
+  }
+  return { region_name, agency_name, email, phone, is_default: draft.is_default, is_active: draft.is_active };
+}
+
+function toUserDraft(user: AdminUser): UserDraft {
+  const { full_name, phone, emergency_contact_name, emergency_contact_phone, vehicle_info, is_admin, is_active } = user;
+  return { full_name, phone, emergency_contact_name, emergency_contact_phone, vehicle_info: vehicle_info ?? '', is_admin, is_active };
 }
 
 function LogGroup({
   title,
   subtitle,
+  empty,
   children,
 }: {
   title: string;
   subtitle: string;
+  empty: boolean;
   children: ReactNode;
 }) {
   return (
@@ -309,63 +341,73 @@ function LogGroup({
         <h3 className="font-display text-xl font-semibold text-ink">{title}</h3>
         <p className="mt-1 text-sm text-slate-500">{subtitle}</p>
       </div>
-      <div className="mt-5 space-y-3">{children}</div>
+      <div className="mt-5 space-y-3">{empty ? <p className="text-sm text-slate-500">Chưa có bản ghi.</p> : children}</div>
     </section>
   );
 }
 
 export function AdminManagementPage() {
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<AdminTab>('users');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = tabOptions.find(({ key }) => key === searchParams.get('tab'))?.key ?? 'users';
+  const action = useAsyncAction();
+
+  function setActiveTab(tab: AdminTab) {
+    const params = new URLSearchParams(searchParams);
+    if (tab === 'users') params.delete('tab');
+    else params.set('tab', tab);
+    setSearchParams(params);
+    setMessage(null);
+  }
   const [message, setMessage] = useState<string | null>(null);
   const [messageType, setMessageType] = useState<'success' | 'error'>('success');
   const [selectedUserId, setSelectedUserId] = useState<number | null>(null);
   const [selectedAgencyId, setSelectedAgencyId] = useState<number | null>(null);
   const [selectedEmailId, setSelectedEmailId] = useState<number | null>(null);
-  const [agencyForm, setAgencyForm] = useState<AgencyCreateForm>(emptyAgencyForm);
+  const [agencyForm, setAgencyForm] = useState<AgencyDraft>(emptyAgencyForm);
   const [userDrafts, setUserDrafts] = useState<Record<number, UserDraft>>({});
   const [agencyDrafts, setAgencyDrafts] = useState<Record<number, AgencyDraft>>({});
-  const [settingsDraft, setSettingsDraft] = useState<SettingsRecord | null>(null);
+  const [settingsEdits, setSettingsDraft] = useState<SettingsRecord | null>(null);
 
   const usersQuery = useQuery({
     queryKey: ['admin-users'],
-    queryFn: async () => (await apiClient.get<AdminUser[]>('/admin/users')).data,
-    retry: false,
+    queryFn: async ({ signal }) => (await apiClient.get<AdminUser[]>('/admin/users', { signal })).data,
+    enabled: activeTab === 'users',
   });
   const agenciesQuery = useQuery({
     queryKey: ['admin-agencies'],
-    queryFn: async () => (await apiClient.get<AgencyRecord[]>('/admin/agencies')).data,
-    retry: false,
+    queryFn: async ({ signal }) => (await apiClient.get<AgencyRecord[]>('/admin/agencies', { signal })).data,
+    enabled: activeTab === 'agencies',
   });
   const settingsQuery = useQuery({
     queryKey: ['admin-settings'],
-    queryFn: async () => (await apiClient.get<SettingsRecord>('/admin/settings')).data,
-    retry: false,
+    queryFn: async ({ signal }) => (await apiClient.get<SettingsRecord>('/admin/settings', { signal })).data,
+    enabled: activeTab === 'settings',
   });
   const emailLogsQuery = useQuery({
     queryKey: ['admin-email-logs'],
-    queryFn: async () => (await apiClient.get<EmailLogRecord[]>('/admin/email-logs')).data,
-    retry: false,
+    queryFn: async ({ signal }) => (await apiClient.get<EmailLogRecord[]>('/admin/email-logs', { signal })).data,
+    enabled: activeTab === 'emails',
   });
   const drowsinessLogsQuery = useQuery({
-    queryKey: ['admin-drowsiness-logs'],
-    queryFn: async () => (await apiClient.get<DrowsinessLogRecord[]>('/admin/drowsiness-events')).data,
-    retry: false,
+    queryKey: ['admin-drowsiness-events'],
+    queryFn: async ({ signal }) => (await apiClient.get<DrowsinessLogRecord[]>('/admin/drowsiness-events', { signal })).data,
+    enabled: activeTab === 'logs',
   });
   const sosLogsQuery = useQuery({
-    queryKey: ['admin-sos-logs'],
-    queryFn: async () => (await apiClient.get<SosLogRecord[]>('/admin/sos-events')).data,
-    retry: false,
+    queryKey: ['admin-sos-events'],
+    queryFn: async ({ signal }) => (await apiClient.get<SosLogRecord[]>('/admin/sos-events', { signal })).data,
+    enabled: activeTab === 'logs',
   });
   const auditLogsQuery = useQuery({
     queryKey: ['admin-audit-logs'],
-    queryFn: async () => (await apiClient.get<AuditLogRecord[]>('/admin/audit-logs')).data,
-    retry: false,
+    queryFn: async ({ signal }) => (await apiClient.get<AuditLogRecord[]>('/admin/audit-logs', { signal })).data,
+    enabled: activeTab === 'logs',
   });
   const systemLogsQuery = useQuery({
     queryKey: ['admin-system-logs'],
-    queryFn: async () => (await apiClient.get<SystemLogRecord[]>('/admin/system-logs')).data,
-    retry: false,
+    queryFn: async ({ signal }) => (await apiClient.get<SystemLogRecord[]>('/admin/system-logs', { signal })).data,
+    enabled: activeTab === 'logs',
   });
 
   const users = usersQuery.data ?? emptyRows;
@@ -376,43 +418,12 @@ export function AdminManagementPage() {
   const auditLogs = auditLogsQuery.data ?? emptyRows;
   const systemLogs = systemLogsQuery.data ?? emptyRows;
 
-  useEffect(() => {
-    const nextDrafts: Record<number, UserDraft> = {};
-    users.forEach((user) => {
-      nextDrafts[user.id] = {
-        full_name: user.full_name,
-        phone: user.phone,
-        emergency_contact_name: user.emergency_contact_name,
-        emergency_contact_phone: user.emergency_contact_phone,
-        vehicle_info: user.vehicle_info ?? '',
-        is_admin: user.is_admin,
-        is_active: user.is_active,
-      };
-    });
-    setUserDrafts(nextDrafts);
-    setSelectedUserId((current) => current ?? users[0]?.id ?? null);
-  }, [users]);
-
-  useEffect(() => {
-    const nextDrafts: Record<number, AgencyDraft> = {};
-    agencies.forEach((agency) => {
-      nextDrafts[agency.id] = toAgencyDraft(agency);
-    });
-    setAgencyDrafts(nextDrafts);
-    setSelectedAgencyId((current) => current ?? agencies[0]?.id ?? null);
-  }, [agencies]);
-
-  useEffect(() => {
-    setSelectedEmailId((current) => current ?? emailLogs[0]?.id ?? null);
-  }, [emailLogs]);
-
-  useEffect(() => {
-    setSettingsDraft(settingsQuery.data ?? null);
-  }, [settingsQuery.data]);
-
-  const selectedUser = users.find((user) => user.id === selectedUserId) ?? null;
-  const selectedAgency = agencies.find((agency) => agency.id === selectedAgencyId) ?? null;
-  const selectedEmail = emailLogs.find((log) => log.id === selectedEmailId) ?? null;
+  const settingsDraft = settingsEdits ?? settingsQuery.data;
+  const selectedUser = users.find((user) => user.id === selectedUserId) ?? users[0];
+  const selectedAgency = agencies.find((agency) => agency.id === selectedAgencyId) ?? agencies[0];
+  const selectedEmail = emailLogs.find((log) => log.id === selectedEmailId) ?? emailLogs[0];
+  const userDraft = selectedUser && (userDrafts[selectedUser.id] ?? toUserDraft(selectedUser));
+  const agencyDraft = selectedAgency && (agencyDrafts[selectedAgency.id] ?? toAgencyDraft(selectedAgency));
 
   function setSuccess(messageText: string) {
     setMessageType('success');
@@ -425,10 +436,11 @@ export function AdminManagementPage() {
   }
 
   function updateUserDraft<K extends keyof UserDraft>(userId: number, key: K, value: UserDraft[K]) {
+    if (!userDraft) return;
     setUserDrafts((prev) => ({
       ...prev,
       [userId]: {
-        ...prev[userId],
+        ...(prev[userId] ?? userDraft),
         [key]: value,
       },
     }));
@@ -439,143 +451,142 @@ export function AdminManagementPage() {
     key: K,
     value: AgencyDraft[K],
   ) {
+    if (!agencyDraft) return;
     setAgencyDrafts((prev) => ({
       ...prev,
       [agencyId]: {
-        ...prev[agencyId],
+        ...(prev[agencyId] ?? agencyDraft),
         [key]: value,
       },
     }));
   }
 
-  async function saveUser(userId: number) {
-    const draft = userDrafts[userId];
-    if (!draft) {
-      return;
-    }
-
-    try {
-      await apiClient.put(`/admin/users/${userId}`, draft);
-      setSuccess('Đã lưu thông tin người dùng và đồng bộ quyền quản trị.');
-      await queryClient.invalidateQueries({ queryKey: ['admin-users'] });
-    } catch (error: unknown) {
-      setError(error, 'Không lưu được thông tin người dùng.');
-    }
+  function mutate(run: () => Promise<void>, fallback: string) {
+    void action.run(async () => {
+      setMessage(null);
+      try {
+        await run();
+        void queryClient.invalidateQueries({ queryKey: ['admin-audit-logs'] });
+      } catch (error: unknown) {
+        setError(error, error instanceof Error && error.name === 'Error' ? error.message : fallback);
+      }
+    });
   }
 
-  async function toggleUserStatus(userId: number, isActive: boolean) {
-    try {
-      await apiClient.patch(`/admin/users/${userId}/status?is_active=${(!isActive).toString()}`);
-      setSuccess('Đã cập nhật trạng thái người dùng.');
-      await queryClient.invalidateQueries({ queryKey: ['admin-users'] });
-    } catch (error: unknown) {
-      setError(error, 'Không cập nhật được trạng thái người dùng.');
-    }
-  }
-
-  async function saveSettings() {
-    if (!settingsDraft) {
-      return;
-    }
-
-    const payload = {
-      ear_threshold: Number(settingsDraft.ear_threshold),
-      mar_threshold: Number(settingsDraft.mar_threshold),
-      head_pose_threshold: Number(settingsDraft.head_pose_threshold),
-      eye_closed_frames_threshold: Number(settingsDraft.eye_closed_frames_threshold),
-      yawn_frames_threshold: Number(settingsDraft.yawn_frames_threshold),
-      head_nod_frames_threshold: Number(settingsDraft.head_nod_frames_threshold),
-      sos_hold_seconds: Number(settingsDraft.sos_hold_seconds),
-      sound_enabled: Boolean(settingsDraft.sound_enabled),
-      auto_send_enabled: Boolean(settingsDraft.auto_send_enabled),
-      email_retry_limit: Number(settingsDraft.email_retry_limit),
-    };
-
-    if (Object.values(payload).some((value) => typeof value === 'number' && Number.isNaN(value))) {
-      setMessageType('error');
-      setMessage('Không lưu được cấu hình AI: có trường số không hợp lệ.');
-      return;
-    }
-
-    try {
-      await apiClient.put('/admin/settings', payload);
-      setSuccess('Đã cập nhật cấu hình hệ thống.');
-      await queryClient.invalidateQueries({ queryKey: ['admin-settings'] });
-    } catch (error: unknown) {
-      setError(error, 'Không lưu được cấu hình AI.');
-    }
-  }
-
-  async function submitAgency(event: FormEvent<HTMLFormElement>) {
+  function saveUser(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-
-    try {
-      await apiClient.post('/admin/agencies', {
-        region_code: agencyForm.region_code,
-        region_name: agencyForm.address,
-        agency_name: agencyForm.agency_name,
-        email: agencyForm.email,
-        phone: agencyForm.phone,
-        lat_min: parseCoordinate(agencyForm.latitude),
-        lat_max: parseCoordinate(agencyForm.latitude),
-        lon_min: parseCoordinate(agencyForm.longitude),
-        lon_max: parseCoordinate(agencyForm.longitude),
-        is_default: agencyForm.is_default,
-        is_active: agencyForm.is_active,
+    if (!selectedUser || !userDraft) return;
+    const userId = selectedUser.id;
+    mutate(async () => {
+      const full_name = userDraft.full_name.trim();
+      const emergency_contact_name = userDraft.emergency_contact_name.trim();
+      if (!full_name || !emergency_contact_name || !validPhone(userDraft.phone) || !validPhone(userDraft.emergency_contact_phone)) {
+        throw new Error('Vui lòng nhập họ tên, người liên hệ khẩn cấp và số điện thoại hợp lệ.');
+      }
+      const { data } = await apiClient.put<AdminUser>(`/admin/users/${userId}`, { ...userDraft, full_name, emergency_contact_name });
+      await queryClient.cancelQueries({ queryKey: ['admin-users'] });
+      queryClient.setQueryData<AdminUser[]>(['admin-users'], (rows) => rows?.map((row) => row.id === userId ? data : row));
+      setUserDrafts((drafts) => {
+        const next = { ...drafts };
+        delete next[userId];
+        return next;
       });
-      setAgencyForm(emptyAgencyForm);
-      setSuccess('Đã tạo cơ quan tiếp nhận mới.');
-      await queryClient.invalidateQueries({ queryKey: ['admin-agencies'] });
-    } catch (error: unknown) {
-      setError(error, 'Không tạo được cơ quan tiếp nhận.');
-    }
+      setSuccess('Đã lưu thông tin người dùng.');
+    }, 'Không lưu được thông tin người dùng.');
   }
 
-  async function saveAgency(agencyId: number) {
-    const draft = agencyDrafts[agencyId];
-    if (!draft) {
-      return;
-    }
+  function toggleUserStatus(user: AdminUser) {
+    const is_active = !user.is_active;
+    mutate(async () => {
+      await apiClient.patch(`/admin/users/${user.id}/status`, undefined, { params: { is_active } });
+      await queryClient.cancelQueries({ queryKey: ['admin-users'] });
+      queryClient.setQueryData<AdminUser[]>(['admin-users'], (rows) =>
+        rows?.map((row) => row.id === user.id ? { ...row, is_active } : row));
+      setUserDrafts((prev) => prev[user.id] ? { ...prev, [user.id]: { ...prev[user.id], is_active } } : prev);
+      void queryClient.invalidateQueries({ queryKey: ['admin-summary'] });
+      setSuccess('Đã cập nhật trạng thái người dùng.');
+    }, 'Không cập nhật được trạng thái người dùng.');
+  }
 
-    try {
-      await apiClient.put(`/admin/agencies/${agencyId}`, {
-        region_name: draft.address,
-        agency_name: draft.agency_name,
-        email: draft.email,
-        phone: draft.phone,
-        lat_min: parseCoordinate(draft.latitude),
-        lat_max: parseCoordinate(draft.latitude),
-        lon_min: parseCoordinate(draft.longitude),
-        lon_max: parseCoordinate(draft.longitude),
-        is_default: draft.is_default,
-        is_active: draft.is_active,
+  function saveSettings() {
+    if (!settingsDraft) return;
+    mutate(async () => {
+      const payload: SettingsRecord = {
+        ear_threshold: settingsDraft.ear_threshold,
+        mar_threshold: settingsDraft.mar_threshold,
+        head_pose_threshold: settingsDraft.head_pose_threshold,
+        eye_closed_frames_threshold: settingsDraft.eye_closed_frames_threshold,
+        yawn_frames_threshold: settingsDraft.yawn_frames_threshold,
+        head_nod_frames_threshold: settingsDraft.head_nod_frames_threshold,
+        sos_hold_seconds: settingsDraft.sos_hold_seconds,
+        sound_enabled: settingsDraft.sound_enabled,
+        auto_send_enabled: settingsDraft.auto_send_enabled,
+        email_retry_limit: settingsDraft.email_retry_limit,
+      };
+      for (const field of sliderFields) {
+        const value = payload[field.key];
+        if (!Number.isFinite(value) || value < field.min || value > field.max ||
+            (field.step === 1 && !Number.isInteger(value))) {
+          throw new Error(`${field.label} phải nằm trong khoảng ${field.min}–${field.max}, bước ${field.step}.`);
+        }
+      }
+      const { data } = await apiClient.put<SettingsRecord>('/admin/settings', payload);
+      await queryClient.cancelQueries({ queryKey: ['admin-settings'] });
+      queryClient.setQueryData(['admin-settings'], data);
+      setSettingsDraft(null);
+      setSuccess('Đã cập nhật cấu hình hệ thống.');
+    }, 'Không lưu được cấu hình AI.');
+  }
+
+  function submitAgency(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    mutate(async () => {
+      const region_code = agencyForm.region_code.trim();
+      if (!region_code) throw new Error('Vui lòng nhập mã khu vực.');
+      await apiClient.post('/admin/agencies', { region_code, ...agencyFields(agencyForm), ...coordinates(agencyForm) });
+      setAgencyForm(emptyAgencyForm);
+      await queryClient.invalidateQueries({ queryKey: ['admin-agencies'] });
+      setSuccess('Đã tạo cơ quan tiếp nhận mới.');
+    }, 'Không tạo được cơ quan tiếp nhận.');
+  }
+
+  function saveAgency(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedAgency || !agencyDraft) return;
+    const agencyId = selectedAgency.id;
+    mutate(async () => {
+      await apiClient.put(`/admin/agencies/${agencyId}`, { ...agencyFields(agencyDraft), ...coordinates(agencyDraft, selectedAgency) });
+      await queryClient.invalidateQueries({ queryKey: ['admin-agencies'] });
+      setAgencyDrafts((drafts) => {
+        const next = { ...drafts };
+        delete next[agencyId];
+        return next;
       });
       setSuccess('Đã cập nhật cơ quan tiếp nhận.');
-      await queryClient.invalidateQueries({ queryKey: ['admin-agencies'] });
-    } catch (error: unknown) {
-      setError(error, 'Không lưu được cơ quan tiếp nhận.');
-    }
+    }, 'Không lưu được cơ quan tiếp nhận.');
   }
 
-  async function removeAgency(agencyId: number) {
-    try {
-      await apiClient.delete(`/admin/agencies/${agencyId}`);
+  function removeAgency(agency: AgencyRecord) {
+    if (!window.confirm(`Xóa cơ quan “${agency.agency_name}”?`)) return;
+    mutate(async () => {
+      await apiClient.delete(`/admin/agencies/${agency.id}`);
+      await queryClient.invalidateQueries({ queryKey: ['admin-agencies'] });
+      setSelectedAgencyId((current) => current === agency.id ? null : current);
       setSuccess('Đã xóa cơ quan tiếp nhận.');
-      await queryClient.invalidateQueries({ queryKey: ['admin-agencies'] });
-      setSelectedAgencyId((current) => (current === agencyId ? null : current));
-    } catch (error: unknown) {
-      setError(error, 'Không xóa được cơ quan tiếp nhận.');
-    }
+    }, 'Không xóa được cơ quan tiếp nhận.');
   }
 
-  async function retryEmail(logId: number) {
-    try {
-      await apiClient.post(`/admin/email-logs/${logId}/retry`);
-      setSuccess('Đã gửi lại email.');
+  function retryEmail(logId: number) {
+    mutate(async () => {
+      const { data } = await apiClient.post<EmailLogRecord>(`/admin/email-logs/${logId}/retry`);
       await queryClient.invalidateQueries({ queryKey: ['admin-email-logs'] });
-    } catch (error: unknown) {
-      setError(error, 'Không gửi lại được email.');
-    }
+      setSelectedEmailId(data.id);
+      if (data.status === 'failed') {
+        setError(new Error(data.error_message ?? 'Gửi lại email thất bại.'), 'Gửi lại email thất bại.');
+      } else {
+        setSuccess(data.status === 'captured' ? 'Đã lưu bản gửi lại vào hộp thư demo.' : 'Đã gửi lại email.');
+      }
+    }, 'Không gửi lại được email.');
   }
 
   const userColumns: Array<EventTableColumn<AdminUser>> = [
@@ -646,7 +657,7 @@ export function AdminManagementPage() {
         <div>
           <div className="font-semibold text-ink">{row.recipient_email}</div>
           <div className="mt-1 text-xs text-slate-500">
-            {new Date(row.created_at).toLocaleString()}
+            {formatEventTime(row.created_at)}
           </div>
         </div>
       ),
@@ -667,11 +678,8 @@ export function AdminManagementPage() {
     },
   ];
 
-  const errorMessage =
-    (usersQuery.error && getApiErrorMessage(usersQuery.error, 'Không tải được danh sách người dùng.')) ||
-    (agenciesQuery.error && getApiErrorMessage(agenciesQuery.error, 'Không tải được danh sách cơ quan.')) ||
-    (settingsQuery.error && getApiErrorMessage(settingsQuery.error, 'Không tải được cấu hình AI.')) ||
-    (emailLogsQuery.error && getApiErrorMessage(emailLogsQuery.error, 'Không tải được email log.'));
+  const logQueries = [drowsinessLogsQuery, sosLogsQuery, auditLogsQuery, systemLogsQuery];
+  const failedLogs = logQueries.filter((query) => query.isError);
 
   return (
     <div className="space-y-6">
@@ -682,25 +690,18 @@ export function AdminManagementPage() {
           description={message}
         />
       ) : null}
-      {errorMessage ? (
-        <AlertBanner
-          level="warning"
-          title="Không tải được một phần dữ liệu quản trị"
-          description={errorMessage}
-        />
-      ) : null}
-
       <section className="card p-4">
-        <div className="flex gap-3 overflow-x-auto pb-1">
+        <nav aria-label="Mục quản trị" className="flex flex-wrap gap-3">
           {tabOptions.map((tab) => {
             const isActive = activeTab === tab.key;
             return (
               <button
                 key={tab.key}
                 type="button"
+                aria-pressed={isActive}
                 onClick={() => setActiveTab(tab.key)}
                 className={cx(
-                  'min-w-[180px] rounded-[24px] border px-4 py-4 text-left transition',
+                  'min-w-0 flex-[1_1_10rem] rounded-[24px] border px-4 py-4 text-left transition',
                   isActive
                     ? 'border-ink bg-ink text-white shadow-panel'
                     : 'border-slate-200 bg-white/70 text-slate-700 hover:bg-white',
@@ -718,7 +719,7 @@ export function AdminManagementPage() {
               </button>
             );
           })}
-        </div>
+        </nav>
       </section>
 
       {activeTab === 'users' ? (
@@ -727,6 +728,7 @@ export function AdminManagementPage() {
             title="Danh sách người dùng"
             subtitle="Bảng tài khoản giúp quản trị nhanh vai trò, trạng thái và thông tin liên hệ."
             rows={users}
+            query={usersQuery}
             columns={userColumns}
             rowKey={(row) => row.id}
             renderAction={(row) => (
@@ -751,8 +753,9 @@ export function AdminManagementPage() {
               </div>
             </div>
 
-            {selectedUser && userDrafts[selectedUser.id] ? (
-              <div className="mt-6 space-y-5">
+            {selectedUser && userDraft ? (
+              <form onSubmit={saveUser} className="mt-6 space-y-5">
+                <fieldset disabled={action.pending} className="min-w-0 space-y-5">
                 <div className="rounded-[24px] border border-slate-200 bg-slate-50/70 p-4">
                   <div className="text-lg font-semibold text-ink">{selectedUser.full_name}</div>
                   <div className="mt-1 text-sm text-slate-500">
@@ -762,47 +765,48 @@ export function AdminManagementPage() {
 
                 <div className="grid gap-4">
                   <div>
-                    <label className="label-shell">Họ tên</label>
-                    <input className="input-shell" value={userDrafts[selectedUser.id].full_name} onChange={(e) => updateUserDraft(selectedUser.id, 'full_name', e.target.value)} />
+                    <label className="label-shell" htmlFor="admin-user-full-name">Họ tên</label>
+                    <input id="admin-user-full-name" required name="admin-user-full-name" className="input-shell" value={userDraft.full_name} onChange={(e) => updateUserDraft(selectedUser.id, 'full_name', e.target.value)} />
                   </div>
                   <div>
-                    <label className="label-shell">Số điện thoại</label>
-                    <input className="input-shell" value={userDrafts[selectedUser.id].phone} onChange={(e) => updateUserDraft(selectedUser.id, 'phone', e.target.value)} />
+                    <label className="label-shell" htmlFor="admin-user-phone">Số điện thoại</label>
+                    <input id="admin-user-phone" type="tel" maxLength={20} required name="admin-user-phone" className="input-shell" value={userDraft.phone} onChange={(e) => updateUserDraft(selectedUser.id, 'phone', e.target.value)} />
                   </div>
                   <div>
-                    <label className="label-shell">Liên hệ khẩn cấp</label>
-                    <input className="input-shell" value={userDrafts[selectedUser.id].emergency_contact_name} onChange={(e) => updateUserDraft(selectedUser.id, 'emergency_contact_name', e.target.value)} />
+                    <label className="label-shell" htmlFor="admin-user-contact-name">Liên hệ khẩn cấp</label>
+                    <input id="admin-user-contact-name" required name="admin-user-contact-name" className="input-shell" value={userDraft.emergency_contact_name} onChange={(e) => updateUserDraft(selectedUser.id, 'emergency_contact_name', e.target.value)} />
                   </div>
                   <div>
-                    <label className="label-shell">Số điện thoại khẩn cấp</label>
-                    <input className="input-shell" value={userDrafts[selectedUser.id].emergency_contact_phone} onChange={(e) => updateUserDraft(selectedUser.id, 'emergency_contact_phone', e.target.value)} />
+                    <label className="label-shell" htmlFor="admin-user-contact-phone">Số điện thoại khẩn cấp</label>
+                    <input id="admin-user-contact-phone" type="tel" maxLength={20} required name="admin-user-contact-phone" className="input-shell" value={userDraft.emergency_contact_phone} onChange={(e) => updateUserDraft(selectedUser.id, 'emergency_contact_phone', e.target.value)} />
                   </div>
                   <div>
-                    <label className="label-shell">Thông tin xe</label>
-                    <input className="input-shell" value={userDrafts[selectedUser.id].vehicle_info} onChange={(e) => updateUserDraft(selectedUser.id, 'vehicle_info', e.target.value)} />
+                    <label className="label-shell" htmlFor="admin-user-vehicle">Thông tin xe</label>
+                    <input id="admin-user-vehicle" name="admin-user-vehicle" className="input-shell" value={userDraft.vehicle_info} onChange={(e) => updateUserDraft(selectedUser.id, 'vehicle_info', e.target.value)} />
                   </div>
                 </div>
 
                 <div className="grid gap-3 rounded-[24px] border border-slate-200 bg-slate-50/70 p-4 text-sm text-slate-700">
                   <label className="flex items-center gap-3">
-                    <input type="checkbox" checked={userDrafts[selectedUser.id].is_admin} onChange={(e) => updateUserDraft(selectedUser.id, 'is_admin', e.target.checked)} className="h-4 w-4 rounded border-slate-300" />
+                    <input type="checkbox" checked={userDraft.is_admin} onChange={(e) => updateUserDraft(selectedUser.id, 'is_admin', e.target.checked)} className="h-4 w-4 rounded border-slate-300" />
                     Cấp quyền quản trị viên
                   </label>
                   <label className="flex items-center gap-3">
-                    <input type="checkbox" checked={userDrafts[selectedUser.id].is_active} onChange={(e) => updateUserDraft(selectedUser.id, 'is_active', e.target.checked)} className="h-4 w-4 rounded border-slate-300" />
+                    <input type="checkbox" checked={userDraft.is_active} onChange={(e) => updateUserDraft(selectedUser.id, 'is_active', e.target.checked)} className="h-4 w-4 rounded border-slate-300" />
                     Tài khoản đang hoạt động
                   </label>
                 </div>
 
                 <div className="flex flex-col gap-3 sm:flex-row">
-                  <button type="button" onClick={() => void saveUser(selectedUser.id)} className="primary-btn flex-1 rounded-[24px] py-3">
-                    Lưu người dùng
+                  <button type="submit" className="primary-btn flex-1 rounded-[24px] py-3">
+                    {action.pending ? 'Đang lưu…' : 'Lưu người dùng'}
                   </button>
-                  <button type="button" onClick={() => void toggleUserStatus(selectedUser.id, userDrafts[selectedUser.id].is_active)} className="ghost-btn flex-1 rounded-[24px] py-3">
-                    {userDrafts[selectedUser.id].is_active ? 'Khóa nhanh' : 'Mở khóa nhanh'}
+                  <button type="button" onClick={() => void toggleUserStatus(selectedUser)} className="ghost-btn flex-1 rounded-[24px] py-3">
+                    {selectedUser.is_active ? 'Khóa nhanh' : 'Mở khóa nhanh'}
                   </button>
                 </div>
-              </div>
+              </fieldset>
+              </form>
             ) : (
               <div className="mt-6 rounded-[24px] border border-dashed border-slate-300 bg-slate-50/70 p-6 text-sm text-slate-500">
                 Chọn một người dùng từ bảng để bắt đầu chỉnh sửa.
@@ -827,32 +831,31 @@ export function AdminManagementPage() {
               </div>
             </div>
 
+            {settingsQuery.isPending && <p role="status" className="mt-4 text-sm text-slate-600">Đang tải cấu hình AI…</p>}
+            {settingsQuery.isError && (
+              <div className="mt-4 space-y-3">
+                <AlertBanner level="warning" title="Không tải được cấu hình AI" description={getApiErrorMessage(settingsQuery.error)} />
+                <button type="button" className="ghost-btn" onClick={() => void settingsQuery.refetch()}>Thử lại</button>
+              </div>
+            )}
             {settingsDraft ? (
-              <div className="mt-6 grid gap-4 xl:grid-cols-2">
+              <fieldset disabled={action.pending} className="mt-6 grid min-w-0 gap-4 xl:grid-cols-2">
                 {sliderFields.map((field) => (
                   <div key={field.key} className="rounded-[24px] border border-slate-200 bg-white/70 p-4">
-                    <div className="flex items-start justify-between gap-4">
+                    <div className="flex flex-wrap items-start justify-between gap-4">
                       <div>
                         <div className="font-semibold text-ink">{field.label}</div>
                         <div className="mt-1 text-sm text-slate-500">{field.description}</div>
                       </div>
                       <input
                         type="number"
-                        className="w-28 rounded-2xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none"
-                        value={settingsDraft[field.key]}
+                        className="input-shell w-28"
+                        value={Number.isNaN(settingsDraft[field.key]) ? '' : settingsDraft[field.key]}
+                        aria-label={field.label}
                         min={field.min}
                         max={field.max}
                         step={field.step}
-                        onChange={(e) =>
-                          setSettingsDraft((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  [field.key]: Number(e.target.value),
-                                }
-                              : prev,
-                          )
-                        }
+                        onChange={(e) => setSettingsDraft({ ...settingsDraft, [field.key]: e.target.valueAsNumber })}
                       />
                     </div>
                     <input
@@ -860,17 +863,9 @@ export function AdminManagementPage() {
                       min={field.min}
                       max={field.max}
                       step={field.step}
-                      value={settingsDraft[field.key]}
-                      onChange={(e) =>
-                        setSettingsDraft((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                [field.key]: Number(e.target.value),
-                              }
-                            : prev,
-                        )
-                      }
+                      value={Number.isNaN(settingsDraft[field.key]) ? field.min : settingsDraft[field.key]}
+                        aria-label={`Điều chỉnh ${field.label}`}
+                      onChange={(e) => setSettingsDraft({ ...settingsDraft, [field.key]: e.target.valueAsNumber })}
                       className="mt-4 h-2 w-full cursor-pointer accent-slate-900"
                     />
                     <div className="mt-3 flex justify-between text-xs text-slate-500">
@@ -879,12 +874,12 @@ export function AdminManagementPage() {
                     </div>
                   </div>
                 ))}
-              </div>
+              </fieldset>
             ) : null}
           </div>
 
           {settingsDraft ? (
-            <div className="grid gap-6 xl:grid-cols-[1fr_auto]">
+            <fieldset disabled={action.pending} className="grid min-w-0 gap-6 xl:grid-cols-[1fr_auto]">
               <div className="grid gap-4 md:grid-cols-2">
                 <label className="rounded-[24px] border border-slate-200 bg-white/70 p-4 text-sm text-slate-700">
                   <div className="font-semibold text-ink">Âm thanh cảnh báo</div>
@@ -895,7 +890,7 @@ export function AdminManagementPage() {
                 </label>
                 <label className="rounded-[24px] border border-slate-200 bg-white/70 p-4 text-sm text-slate-700">
                   <div className="font-semibold text-ink">Tự động gửi SOS</div>
-                  <div className="mt-1 text-slate-500">Kích hoạt quy trình SOS khi tín hiệu tay được xác nhận.</div>
+                  <div className="mt-1 text-slate-500">Cho phép tự động gửi sau thời gian chờ xác nhận nếu tài xế đã bật tùy chọn này.</div>
                   <div className="mt-4">
                     <input type="checkbox" checked={settingsDraft.auto_send_enabled} onChange={(e) => setSettingsDraft({ ...settingsDraft, auto_send_enabled: e.target.checked })} className="h-4 w-4 rounded border-slate-300" />
                   </div>
@@ -904,7 +899,7 @@ export function AdminManagementPage() {
               <button type="button" onClick={() => void saveSettings()} className="primary-btn rounded-[24px] px-8 py-4">
                 Lưu cấu hình
               </button>
-            </div>
+            </fieldset>
           ) : null}
         </section>
       ) : null}
@@ -924,14 +919,15 @@ export function AdminManagementPage() {
               </div>
             </div>
 
-            <form onSubmit={submitAgency} className="mt-6 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-              <input className="input-shell" placeholder="Mã khu vực" value={agencyForm.region_code} onChange={(e) => setAgencyForm((prev) => ({ ...prev, region_code: e.target.value }))} required />
-              <input className="input-shell" placeholder="Địa chỉ / khu vực" value={agencyForm.address} onChange={(e) => setAgencyForm((prev) => ({ ...prev, address: e.target.value }))} required />
-              <input className="input-shell" placeholder="Tên cơ quan" value={agencyForm.agency_name} onChange={(e) => setAgencyForm((prev) => ({ ...prev, agency_name: e.target.value }))} required />
-              <input className="input-shell" placeholder="Email" type="email" value={agencyForm.email} onChange={(e) => setAgencyForm((prev) => ({ ...prev, email: e.target.value }))} required />
-              <input className="input-shell" placeholder="Số điện thoại" value={agencyForm.phone} onChange={(e) => setAgencyForm((prev) => ({ ...prev, phone: e.target.value }))} required />
-              <input className="input-shell" placeholder="Lat" value={agencyForm.latitude} onChange={(e) => setAgencyForm((prev) => ({ ...prev, latitude: e.target.value }))} />
-              <input className="input-shell" placeholder="Lon" value={agencyForm.longitude} onChange={(e) => setAgencyForm((prev) => ({ ...prev, longitude: e.target.value }))} />
+            <form onSubmit={submitAgency}>
+            <fieldset disabled={action.pending} className="mt-6 grid min-w-0 gap-4 md:grid-cols-2 xl:grid-cols-4">
+              <input aria-label="Mã khu vực" className="input-shell" placeholder="Mã khu vực" value={agencyForm.region_code} onChange={(e) => setAgencyForm((prev) => ({ ...prev, region_code: e.target.value }))} required />
+              <input aria-label="Địa chỉ / khu vực" className="input-shell" placeholder="Địa chỉ / khu vực" value={agencyForm.address} onChange={(e) => setAgencyForm((prev) => ({ ...prev, address: e.target.value }))} required />
+              <input aria-label="Tên cơ quan" className="input-shell" placeholder="Tên cơ quan" value={agencyForm.agency_name} onChange={(e) => setAgencyForm((prev) => ({ ...prev, agency_name: e.target.value }))} required />
+              <input aria-label="Email" className="input-shell" placeholder="Email" type="email" value={agencyForm.email} onChange={(e) => setAgencyForm((prev) => ({ ...prev, email: e.target.value }))} required />
+              <input aria-label="Số điện thoại" className="input-shell" placeholder="Số điện thoại" value={agencyForm.phone} onChange={(e) => setAgencyForm((prev) => ({ ...prev, phone: e.target.value }))} required />
+              <input aria-label="Vĩ độ" className="input-shell" placeholder="Lat" value={agencyForm.latitude} onChange={(e) => setAgencyForm((prev) => ({ ...prev, latitude: e.target.value }))} />
+              <input aria-label="Kinh độ" className="input-shell" placeholder="Lon" value={agencyForm.longitude} onChange={(e) => setAgencyForm((prev) => ({ ...prev, longitude: e.target.value }))} />
               <div className="flex flex-wrap items-center gap-4 rounded-[24px] border border-slate-200 bg-slate-50/70 px-4 py-3 text-sm text-slate-700">
                 <label className="flex items-center gap-2">
                   <input type="checkbox" checked={agencyForm.is_default} onChange={(e) => setAgencyForm((prev) => ({ ...prev, is_default: e.target.checked }))} className="h-4 w-4 rounded border-slate-300" />
@@ -947,6 +943,7 @@ export function AdminManagementPage() {
                   Tạo cơ quan
                 </button>
               </div>
+            </fieldset>
             </form>
           </section>
 
@@ -955,6 +952,7 @@ export function AdminManagementPage() {
               title="Danh sách cơ quan tiếp nhận"
               subtitle="Theo dõi đầu mối hỗ trợ khẩn cấp và chuyển tiếp chỉnh sửa sang panel chi tiết."
               rows={agencies}
+            query={agenciesQuery}
               columns={agencyColumns}
               rowKey={(row) => row.id}
               renderAction={(row) => (
@@ -979,40 +977,42 @@ export function AdminManagementPage() {
                 </div>
               </div>
 
-              {selectedAgency && agencyDrafts[selectedAgency.id] ? (
-                <div className="mt-6 space-y-4">
+              {selectedAgency && agencyDraft ? (
+                <form onSubmit={saveAgency} className="mt-6">
+                  <fieldset disabled={action.pending} className="min-w-0 space-y-4">
                   <div className="rounded-[24px] border border-slate-200 bg-slate-50/70 p-4">
                     <div className="text-lg font-semibold text-ink">{selectedAgency.agency_name}</div>
                     <div className="mt-1 text-sm text-slate-500">{selectedAgency.region_code}</div>
                   </div>
-                  <input className="input-shell" value={agencyDrafts[selectedAgency.id].region_code} readOnly />
-                  <input className="input-shell" value={agencyDrafts[selectedAgency.id].address} onChange={(e) => updateAgencyDraft(selectedAgency.id, 'address', e.target.value)} placeholder="Địa chỉ / khu vực" />
-                  <input className="input-shell" value={agencyDrafts[selectedAgency.id].agency_name} onChange={(e) => updateAgencyDraft(selectedAgency.id, 'agency_name', e.target.value)} placeholder="Tên cơ quan" />
-                  <input className="input-shell" value={agencyDrafts[selectedAgency.id].email} onChange={(e) => updateAgencyDraft(selectedAgency.id, 'email', e.target.value)} placeholder="Email" />
-                  <input className="input-shell" value={agencyDrafts[selectedAgency.id].phone} onChange={(e) => updateAgencyDraft(selectedAgency.id, 'phone', e.target.value)} placeholder="Số điện thoại" />
+                  <input aria-label="Mã khu vực" className="input-shell" value={agencyDraft.region_code} readOnly />
+                  <input aria-label="Địa chỉ / khu vực" className="input-shell" value={agencyDraft.address} onChange={(e) => updateAgencyDraft(selectedAgency.id, 'address', e.target.value)} placeholder="Địa chỉ / khu vực" />
+                  <input aria-label="Tên cơ quan" className="input-shell" value={agencyDraft.agency_name} onChange={(e) => updateAgencyDraft(selectedAgency.id, 'agency_name', e.target.value)} placeholder="Tên cơ quan" />
+                  <input aria-label="Email" className="input-shell" value={agencyDraft.email} onChange={(e) => updateAgencyDraft(selectedAgency.id, 'email', e.target.value)} placeholder="Email" />
+                  <input aria-label="Số điện thoại" className="input-shell" value={agencyDraft.phone} onChange={(e) => updateAgencyDraft(selectedAgency.id, 'phone', e.target.value)} placeholder="Số điện thoại" />
                   <div className="grid gap-4 sm:grid-cols-2">
-                    <input className="input-shell" value={agencyDrafts[selectedAgency.id].latitude} onChange={(e) => updateAgencyDraft(selectedAgency.id, 'latitude', e.target.value)} placeholder="Lat" />
-                    <input className="input-shell" value={agencyDrafts[selectedAgency.id].longitude} onChange={(e) => updateAgencyDraft(selectedAgency.id, 'longitude', e.target.value)} placeholder="Lon" />
+                    <input aria-label="Vĩ độ" className="input-shell" value={agencyDraft.latitude} onChange={(e) => updateAgencyDraft(selectedAgency.id, 'latitude', e.target.value)} placeholder="Lat" />
+                    <input aria-label="Kinh độ" className="input-shell" value={agencyDraft.longitude} onChange={(e) => updateAgencyDraft(selectedAgency.id, 'longitude', e.target.value)} placeholder="Lon" />
                   </div>
                   <div className="grid gap-3 rounded-[24px] border border-slate-200 bg-slate-50/70 p-4 text-sm text-slate-700">
                     <label className="flex items-center gap-3">
-                      <input type="checkbox" checked={agencyDrafts[selectedAgency.id].is_default} onChange={(e) => updateAgencyDraft(selectedAgency.id, 'is_default', e.target.checked)} className="h-4 w-4 rounded border-slate-300" />
+                      <input type="checkbox" checked={agencyDraft.is_default} onChange={(e) => updateAgencyDraft(selectedAgency.id, 'is_default', e.target.checked)} className="h-4 w-4 rounded border-slate-300" />
                       Cơ quan mặc định
                     </label>
                     <label className="flex items-center gap-3">
-                      <input type="checkbox" checked={agencyDrafts[selectedAgency.id].is_active} onChange={(e) => updateAgencyDraft(selectedAgency.id, 'is_active', e.target.checked)} className="h-4 w-4 rounded border-slate-300" />
+                      <input type="checkbox" checked={agencyDraft.is_active} onChange={(e) => updateAgencyDraft(selectedAgency.id, 'is_active', e.target.checked)} className="h-4 w-4 rounded border-slate-300" />
                       Đang hoạt động
                     </label>
                   </div>
                   <div className="flex flex-col gap-3 sm:flex-row">
-                    <button type="button" onClick={() => void saveAgency(selectedAgency.id)} className="primary-btn flex-1 rounded-[24px] py-3">
+                    <button type="submit" className="primary-btn flex-1 rounded-[24px] py-3">
                       Lưu cơ quan
                     </button>
-                    <button type="button" onClick={() => void removeAgency(selectedAgency.id)} className="ghost-btn flex-1 rounded-[24px] py-3 text-red-600">
+                    <button type="button" onClick={() => void removeAgency(selectedAgency)} className="ghost-btn flex-1 rounded-[24px] py-3 text-red-600">
                       Xóa
                     </button>
                   </div>
-                </div>
+                </fieldset>
+                  </form>
               ) : (
                 <div className="mt-6 rounded-[24px] border border-dashed border-slate-300 bg-slate-50/70 p-6 text-sm text-slate-500">
                   Chọn một cơ quan từ bảng để chỉnh sửa.
@@ -1029,6 +1029,7 @@ export function AdminManagementPage() {
             title="Nhật ký email SOS"
             subtitle="Theo dõi trạng thái gửi email, retry và chọn một bản ghi để xem chi tiết."
             rows={emailLogs}
+            query={emailLogsQuery}
             columns={emailColumns}
             rowKey={(row) => row.id}
             renderAction={(row) => (
@@ -1042,7 +1043,8 @@ export function AdminManagementPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => void retryEmail(row.id)}
+                  onClick={() => retryEmail(row.id)}
+                    disabled={action.pending}
                   className="primary-btn rounded-2xl px-4 py-2 text-sm"
                 >
                   Gửi lại
@@ -1100,11 +1102,20 @@ export function AdminManagementPage() {
         </div>
       ) : null}
 
+      {activeTab === 'logs' && failedLogs.length > 0 && (
+        <div className="space-y-3">
+          <AlertBanner level="warning" title="Không tải được một phần nhật ký" description="Kiểm tra kết nối rồi thử lại." />
+          <button type="button" className="ghost-btn" onClick={() => failedLogs.forEach((query) => void query.refetch())}>Thử lại</button>
+        </div>
+      )}
+      {activeTab === 'logs' && logQueries.some((query) => query.isPending) &&
+        <p role="status" className="card p-5 text-slate-600">Đang tải nhật ký…</p>}
       {activeTab === 'logs' ? (
         <div className="grid gap-6 xl:grid-cols-2">
           <LogGroup
             title="Buồn ngủ"
             subtitle="Nhóm log sự kiện drowsiness gần đây theo mức độ cảnh báo."
+            empty={drowsinessLogsQuery.isSuccess && !drowsinessLogs.length}
           >
             {drowsinessLogs.slice(0, 5).map((item) => {
               const tone: UiTone =
@@ -1119,7 +1130,7 @@ export function AdminManagementPage() {
                     <div>
                       <div className="font-semibold text-ink">Sự kiện #{item.id}</div>
                       <div className="mt-1 text-sm text-slate-500">
-                        {new Date(item.event_time).toLocaleString()}
+                        {formatEventTime(item.event_time)}
                       </div>
                     </div>
                     <span className={cx('inline-flex rounded-full px-3 py-1 text-xs font-semibold ring-1', toneChip[tone])}>
@@ -1134,6 +1145,7 @@ export function AdminManagementPage() {
           <LogGroup
             title="SOS"
             subtitle="Luồng sự kiện SOS gần nhất với trạng thái xử lý."
+            empty={sosLogsQuery.isSuccess && !sosLogs.length}
           >
             {sosLogs.slice(0, 5).map((item) => (
               <div key={item.id} className="rounded-[24px] border border-slate-200 bg-slate-50/70 p-4">
@@ -1153,6 +1165,7 @@ export function AdminManagementPage() {
           <LogGroup
             title="Audit"
             subtitle="Nhật ký thao tác quản trị dùng cho kiểm tra và truy vết."
+            empty={auditLogsQuery.isSuccess && !auditLogs.length}
           >
             {auditLogs.slice(0, 5).map((item) => (
               <div key={item.id} className="rounded-[24px] border border-slate-200 bg-slate-50/70 p-4">
@@ -1166,15 +1179,16 @@ export function AdminManagementPage() {
                   <ChevronRight size={16} className="text-slate-400" />
                 </div>
                 <div className="mt-3 text-xs text-slate-500">
-                  {new Date(item.created_at).toLocaleString()}
+                  {formatEventTime(item.created_at)}
                 </div>
               </div>
             ))}
           </LogGroup>
 
           <LogGroup
-            title="System"
+            title="Nhật ký hệ thống"
             subtitle="Theo dõi backend, AI engine và các lỗi vận hành mới nhất."
+            empty={systemLogsQuery.isSuccess && !systemLogs.length}
           >
             {systemLogs.slice(0, 5).map((item) => (
               <div key={item.id} className="rounded-[24px] border border-slate-200 bg-slate-50/70 p-4">

@@ -2,7 +2,7 @@ import { cx, toneChip, toneDot, type UiTone } from './ui';
 
 interface MetricBarProps {
   label: string;
-  value: number;
+  value: number | null;
   max?: number;
   warning: number;
   danger: number;
@@ -43,8 +43,8 @@ export function MetricBar({
   description,
   formatter,
 }: MetricBarProps) {
-  const tone = resolveTone({ value, warning, danger, direction });
-  const width = `${Math.min(100, Math.max(0, (value / max) * 100))}%`;
+  const tone = value === null ? 'neutral' : resolveTone({ value, warning, danger, direction });
+  const width = `${Math.min(100, Math.max(0, ((value ?? 0) / max) * 100))}%`;
   const warningPosition = `${Math.min(100, Math.max(0, (warning / max) * 100))}%`;
   const dangerPosition = `${Math.min(100, Math.max(0, (danger / max) * 100))}%`;
   const gradientClass =
@@ -63,7 +63,7 @@ export function MetricBar({
         </div>
         <span className={cx('inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold ring-1', toneChip[tone])}>
           <span className={cx('h-2.5 w-2.5 rounded-full', toneDot[tone])} />
-          {formatter ? formatter(value) : value.toFixed(2)}
+          {value === null ? '—' : formatter ? formatter(value) : value.toFixed(2)}
         </span>
       </div>
       <div className="mt-4 space-y-3">
@@ -72,7 +72,7 @@ export function MetricBar({
           <div className="absolute inset-y-[-2px] w-px bg-slate-500/70" style={{ left: warningPosition }} />
           <div className="absolute inset-y-[-2px] w-px bg-rose-500/80" style={{ left: dangerPosition }} />
         </div>
-        <div className="flex items-center justify-between text-[11px] uppercase tracking-[0.18em] text-slate-500">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 text-[11px] uppercase tracking-[0.12em] text-slate-500">
           <span>Hiện tại</span>
           <span>Ngưỡng cảnh báo {formatter ? formatter(warning) : warning.toFixed(2)}</span>
           <span>Ngưỡng nguy hiểm {formatter ? formatter(danger) : danger.toFixed(2)}</span>

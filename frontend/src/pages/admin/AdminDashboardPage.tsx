@@ -16,6 +16,8 @@ import { StatCard } from '../../components/StatCard';
 import { StatusDonutChart } from '../../components/StatusDonutChart';
 import { cx, toneChip, type UiTone } from '../../components/ui';
 import { getApiErrorMessage } from '../../utils/apiError';
+import { calendarDate, formatEventTime } from '../../utils/eventDate';
+import { toneForSosStatus, translateSosStatus } from '../../utils/events';
 
 interface Summary {
   total_users: number;
@@ -59,53 +61,20 @@ interface TableRow {
 
 const emptyRows: never[] = [];
 
-function translateSosStatus(status: string) {
-  switch (status) {
-    case 'confirmed':
-      return 'Đã xác nhận';
-    case 'sent':
-      return 'Đã gửi';
-    case 'captured':
-      return 'Đã lưu email demo';
-    case 'pending':
-    case 'pending_confirmation':
-      return 'Đang xử lý';
-    case 'failed':
-      return 'Thất bại';
-    case 'cancelled':
-      return 'Đã hủy';
-    default:
-      return status;
-  }
-}
-
-function toneForSosStatus(status: string): UiTone {
-  switch (status) {
-    case 'confirmed':
-    case 'sent':
-    case 'captured':
-      return 'success';
-    case 'pending':
-    case 'pending_confirmation':
-      return 'warning';
-    case 'failed':
-      return 'danger';
-    default:
-      return 'info';
-  }
-}
-
 function buildTrendValues(drowsinessLogs: DrowsinessLog[]) {
   const now = new Date();
   const keys = Array.from({ length: 7 }, (_, index) => {
     const date = new Date(now);
     date.setDate(now.getDate() - (6 - index));
-    return date.toISOString().slice(0, 10);
+    return calendarDate(date);
   });
-  const values = keys.map(
-    (key) =>
-      drowsinessLogs.filter((log) => log.event_time.slice(0, 10) === key).length,
-  );
+  const counts = new Map(keys.map((key) => [key, 0]));
+  for (const log of drowsinessLogs) {
+    const key = calendarDate(log.event_time);
+    const count = counts.get(key);
+    if (count !== undefined) counts.set(key, count + 1);
+  }
+  const values = Array.from(counts.values());
   const labels = keys.map((key) => key.slice(5));
   return {
     values,
@@ -116,26 +85,22 @@ function buildTrendValues(drowsinessLogs: DrowsinessLog[]) {
 export function AdminDashboardPage() {
   const summaryQuery = useQuery({
     queryKey: ['admin-summary'],
-    queryFn: async () => (await apiClient.get<Summary>('/admin/dashboard/summary')).data,
-    retry: false,
+    queryFn: async ({ signal }) => (await apiClient.get<Summary>('/admin/dashboard/summary', { signal })).data,
   });
 
   const sosQuery = useQuery({
     queryKey: ['admin-sos-events'],
-    queryFn: async () => (await apiClient.get<SosLog[]>('/admin/sos-events')).data,
-    retry: false,
+    queryFn: async ({ signal }) => (await apiClient.get<SosLog[]>('/admin/sos-events', { signal })).data,
   });
 
   const auditQuery = useQuery({
     queryKey: ['admin-audit-logs'],
-    queryFn: async () => (await apiClient.get<AuditLog[]>('/admin/audit-logs')).data,
-    retry: false,
+    queryFn: async ({ signal }) => (await apiClient.get<AuditLog[]>('/admin/audit-logs', { signal })).data,
   });
 
   const drowsinessQuery = useQuery({
     queryKey: ['admin-drowsiness-events'],
-    queryFn: async () => (await apiClient.get<DrowsinessLog[]>('/admin/drowsiness-events')).data,
-    retry: false,
+    queryFn: async ({ signal }) => (await apiClient.get<DrowsinessLog[]>('/admin/drowsiness-events', { signal })).data,
   });
 
   const summary = summaryQuery.data;
@@ -147,7 +112,7 @@ export function AdminDashboardPage() {
     () =>
       sosRows.slice(0, 6).map((item) => ({
         id: item.id,
-        time: new Date(item.event_time).toLocaleString(),
+        time: formatEventTime(item.event_time),
         primary: item.trigger_type === 'hand_gesture' ? 'SOS tay' : 'SOS nút bấm',
         secondary: item.address ?? 'Không rõ vị trí',
         status: translateSosStatus(item.status),
@@ -160,7 +125,7 @@ export function AdminDashboardPage() {
     () =>
       auditRows.slice(0, 6).map((item) => ({
         id: item.id,
-        time: new Date(item.created_at).toLocaleString(),
+        time: formatEventTime(item.created_at),
         primary: item.action,
         secondary: `${item.entity_type} #${item.entity_id}`,
         status: 'Audit log',
@@ -249,25 +214,20 @@ export function AdminDashboardPage() {
     ];
   }, [sosRows]);
 
-  const errorMessage =
-    (summaryQuery.error &&
-      getApiErrorMessage(summaryQuery.error, 'Không tải được dữ liệu tổng quan quản trị.')) ||
-    (sosQuery.error &&
-      getApiErrorMessage(sosQuery.error, 'Không tải được sự kiện SOS.')) ||
-    (auditQuery.error &&
-      getApiErrorMessage(auditQuery.error, 'Không tải được audit log.')) ||
-    (drowsinessQuery.error &&
-      getApiErrorMessage(drowsinessQuery.error, 'Không tải được dữ liệu cảnh báo buồn ngủ.'));
+  const overviewQueries = [summaryQuery, drowsinessQuery];
+  const failed = overviewQueries.filter((query) => query.isError);
 
   return (
     <div className="space-y-6">
-      {errorMessage ? (
-        <AlertBanner
-          level="warning"
-          title="Không tải được một phần dữ liệu quản trị"
-          description={errorMessage}
-        />
-      ) : null}
+      {overviewQueries.some((query) => query.isPending) &&
+        <p className="card p-5 text-slate-600" role="status">Đang tải dữ liệu tổng quan…</p>}
+      {failed.length > 0 && (
+        <div className="space-y-3">
+          <AlertBanner level="warning" title="Không tải được một phần dữ liệu quản trị"
+            description={getApiErrorMessage(failed[0].error, 'Kiểm tra kết nối và thử lại.')} />
+          <button type="button" className="ghost-btn" onClick={() => failed.forEach((query) => void query.refetch())}>Thử lại</button>
+        </div>
+      )}
 
       <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-4">
         <StatCard
@@ -309,6 +269,7 @@ export function AdminDashboardPage() {
           title="Sự kiện SOS mới nhất"
           subtitle="Các kích hoạt SOS gần đây để giám sát phản hồi và trạng thái xử lý."
           rows={sosTableRows}
+          query={sosQuery}
           columns={sosColumns}
           rowKey={(row) => row.id}
         />
@@ -316,24 +277,25 @@ export function AdminDashboardPage() {
           title="Nhật ký kiểm tra"
           subtitle="Lưu vết thao tác quản trị, chỉnh cấu hình và các hành động nhạy cảm."
           rows={auditTableRows}
+          query={auditQuery}
           columns={auditColumns}
           rowKey={(row) => row.id}
         />
       </div>
 
       <div className="grid gap-6 xl:grid-cols-2">
-        <MiniTrendChart
+        {drowsinessQuery.data && <MiniTrendChart
           title="Cảnh báo buồn ngủ theo ngày"
-          subtitle="Biểu đồ nhỏ giúp nhận diện xu hướng tăng/giảm của cảnh báo trong tuần."
+          subtitle="Thống kê từ tối đa 100 bản ghi cảnh báo mới nhất."
           values={alertTrend.values}
           labels={alertTrend.labels}
           tone="warning"
-        />
-        <StatusDonutChart
+        />}
+        {sosQuery.data && <StatusDonutChart
           title="Trạng thái SOS"
           subtitle="Phân bổ sự kiện SOS theo tình trạng đã gửi, đang xử lý hoặc thất bại."
           segments={sosStatusSegments}
-        />
+        />}
       </div>
     </div>
   );

@@ -34,3 +34,7 @@ class SettingOut(BaseModel):
     updated_at: datetime
 
     model_config = {'from_attributes': True}
+
+
+class ProfileSettingOut(SettingOut):
+    profile_auto_send_enabled: bool

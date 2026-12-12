@@ -6,6 +6,7 @@ import { SOSButton } from './SOSButton';
 import { cx, toneChip, toneDot, type UiTone } from './ui';
 
 export interface CameraAction {
+  id: string;
   label: string;
   onClick: () => void;
   disabled?: boolean;
@@ -65,7 +66,7 @@ export function CameraPanel({
         </div>
       </div>
 
-      <div className="mt-6 grid gap-6 xl:grid-cols-[1.45fr_0.95fr]">
+      <div className="mt-6 grid gap-6 xl:grid-cols-[minmax(0,1.45fr)_minmax(0,0.95fr)]">
         <div className="rounded-[32px] border border-white/10 bg-[radial-gradient(circle_at_top,rgba(56,189,248,0.16),transparent_35%),linear-gradient(180deg,#07111f_0%,#10213f_100%)] p-4 shadow-panel">
           <div className="relative aspect-video overflow-hidden rounded-[24px] border border-white/10 bg-slate-950/80">
             <div
@@ -86,7 +87,7 @@ export function CameraPanel({
               const Icon = action.icon ?? Power;
               return (
                 <button
-                  key={action.label}
+                  key={action.id}
                   type="button"
                   onClick={action.onClick}
                   disabled={action.disabled}
@@ -111,7 +112,7 @@ export function CameraPanel({
                 <div
                   key={status.label}
                   className={cx(
-                    'min-w-[168px] flex-1 rounded-2xl px-4 py-3 text-sm ring-1',
+                    'min-w-0 flex-[1_1_10rem] rounded-2xl px-4 py-3 text-sm ring-1 [overflow-wrap:anywhere]',
                     toneChip[status.tone],
                   )}
                 >

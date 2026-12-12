@@ -1,52 +1,45 @@
-﻿import { Navigate, Outlet, useLocation } from 'react-router-dom';
+import { useState } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
 
-import { useAuthStore } from '../store/auth';
+import { type AuthRole, useAuthStore } from '../store/auth';
 
-export function RequireAuth() {
-  const token = useAuthStore((state) => state.token);
-
-  if (!token) {
-    return <Navigate to="/login" replace />;
-  }
-
-  return <Outlet />;
+export function homeForRole(role: AuthRole) {
+  return role === 'user' ? '/app' : '/app/admin';
 }
 
-export function RequireUser() {
-  const token = useAuthStore((state) => state.token);
-  const role = useAuthStore((state) => state.role);
-
-  if (!token) {
-    return <Navigate to="/login" replace />;
+export function loginDestination(role: AuthRole, from: unknown) {
+  if (typeof from === 'string') {
+    const pathname = from.split(/[?#]/, 1)[0];
+    const allowed = role === 'user'
+      ? ['/app', '/app/profile', '/app/history']
+      : ['/app/admin', '/app/admin/manage'];
+    if (allowed.includes(pathname)) return from;
   }
-
-  if (role === 'admin' || role === 'super_admin') {
-    return <Navigate to="/app/admin" replace />;
-  }
-
-  if (role !== 'user') {
-    return <Navigate to="/login" replace />;
-  }
-
-  return <Outlet />;
+  return homeForRole(role);
 }
 
-export function RequireAdmin() {
+function SessionQueries() {
+  const [client] = useState(() => new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 15_000 } },
+  }));
+  return <QueryClientProvider client={client}><Outlet /></QueryClientProvider>;
+}
+
+export function RequireSession({ audience }: { audience: 'user' | 'admin' }) {
   const token = useAuthStore((state) => state.token);
   const role = useAuthStore((state) => state.role);
-  const location = useLocation();
+  const sessionEnd = useAuthStore((state) => state.sessionEnd);
+  const { pathname, search, hash } = useLocation();
 
-  if (!token) {
-    return <Navigate to="/login" replace />;
+  if (!token || role === 'guest') {
+    const from = !sessionEnd || sessionEnd.expired ? pathname + search + hash : undefined;
+    return <Navigate to="/login" replace state={{ from, notice: sessionEnd?.notice, expired: sessionEnd?.expired }} />;
   }
 
-  if (role === 'admin' || role === 'super_admin') {
-    return <Outlet />;
+  if ((audience === 'user') !== (role === 'user')) {
+    return <Navigate to={homeForRole(role)} replace />;
   }
 
-  if (role === 'user') {
-    return <Navigate to="/app" replace />;
-  }
-
-  return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+  return <SessionQueries key={token} />;
 }

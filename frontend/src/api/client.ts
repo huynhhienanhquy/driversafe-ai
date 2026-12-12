@@ -25,19 +25,24 @@ export const apiClient = axios.create({
 });
 
 apiClient.interceptors.request.use((config) => {
-  const token = sessionStorage.getItem('token');
-  if (token) {
+  const token = useAuthStore.getState().token;
+  if (token && config.url !== '/auth/login' && config.url !== '/admin/auth/login' && config.url !== '/auth/register') {
     config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
-});
+}, undefined, { synchronous: true });
 
 apiClient.interceptors.response.use(
   (response) => response,
-  (error) => {
-    if (error?.response?.status === 401) {
-      useAuthStore.getState().logout();
-      sessionStorage.clear();
+  (error: unknown) => {
+    const { token, logout } = useAuthStore.getState();
+    if (
+      token &&
+      axios.isAxiosError(error) &&
+      error.response?.status === 401 &&
+      error.config?.headers.get('Authorization') === `Bearer ${token}`
+    ) {
+      logout({ expired: true });
     }
     return Promise.reject(error);
   },

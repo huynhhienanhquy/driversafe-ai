@@ -3,11 +3,12 @@ from sqlalchemy.orm import Session
 
 from backend.app.core.database import get_db
 from backend.app.core.deps import get_current_admin
+from backend.app.models.admin import Admin
 from backend.app.models.user import User
 from backend.app.schemas.common import MessageResponse
 from backend.app.schemas.user import AdminUserOut, AdminUserUpdate, UserOut
 from backend.app.services.audit import AuditService
-from backend.app.services.user_admin_sync import sync_admin_record
+from backend.app.services.user_admin_sync import is_linked_admin, sync_admin_record
 from backend.app.utils.mask import mask_cccd
 
 router = APIRouter()
@@ -47,6 +48,11 @@ def update_user(user_id: int, payload: AdminUserUpdate, request: Request, db: Se
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail='Không tìm thấy người dùng')
+
+    if payload.is_admin is True and not user.is_admin:
+        existing = db.query(Admin).filter(Admin.email == user.email).first()
+        if existing is not None and not is_linked_admin(existing, user):
+            raise HTTPException(status_code=409, detail='Email này đã thuộc một tài khoản quản trị độc lập')
 
     old = {
         'full_name': user.full_name,

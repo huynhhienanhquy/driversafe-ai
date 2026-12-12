@@ -37,7 +37,7 @@ export function StatusDonutChart({
 
   return (
     <section className="card p-5">
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h3 className="font-display text-xl font-semibold text-ink">{title}</h3>
           <p className="mt-1 text-sm text-slate-500">{subtitle}</p>
@@ -48,8 +48,8 @@ export function StatusDonutChart({
       </div>
 
       <div className="mt-6 flex flex-col items-center gap-6 lg:flex-row lg:items-center lg:justify-between">
-        <div className="relative h-52 w-52">
-          <svg viewBox="0 0 120 120" className="h-full w-full -rotate-90">
+        <div className="relative aspect-square w-52 max-w-full shrink-0">
+          <svg aria-hidden="true" viewBox="0 0 120 120" className="h-full w-full -rotate-90">
             <circle cx="60" cy="60" r="42" className="fill-none stroke-slate-200" strokeWidth="10" />
             {segments.filter((segment) => segment.value > 0).map((segment) => {
               const segmentLength = (segment.value / total) * circumference;
@@ -76,12 +76,12 @@ export function StatusDonutChart({
           </div>
         </div>
 
-        <div className="flex-1 space-y-3">
+        <div className="w-full min-w-0 flex-1 space-y-3">
           {segments.map((segment) => (
             <div key={segment.label} className="rounded-2xl bg-slate-900/4 px-4 py-3">
               <div className="flex items-center justify-between gap-4">
                 <div className="flex items-center gap-3 text-sm font-medium text-slate-700">
-                  <span className={cx('h-3 w-3 rounded-full', dotClass[segment.tone])} />
+                  <span className={cx('h-3 w-3 shrink-0 rounded-full', dotClass[segment.tone])} />
                   {segment.label}
                 </div>
                 <div className="text-sm font-semibold text-ink">{segment.value}</div>

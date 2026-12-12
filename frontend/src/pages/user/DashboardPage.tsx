@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -15,6 +15,9 @@ import {
 } from 'lucide-react';
 
 import { apiClient } from '../../api/client';
+import { useAuthStore } from '../../store/auth';
+import { useAsyncAction } from '../../utils/useAsyncAction';
+import { useDashboardCamera } from './useDashboardCamera';
 import { AlertBanner } from '../../components/AlertBanner';
 import { CameraPanel } from '../../components/CameraPanel';
 import { EventTable, type EventTableColumn } from '../../components/EventTable';
@@ -22,32 +25,8 @@ import { MetricBar } from '../../components/MetricBar';
 import { StatCard } from '../../components/StatCard';
 import { cx, toneChip, type UiTone } from '../../components/ui';
 import { getApiErrorMessage } from '../../utils/apiError';
-
-interface AiState {
-  ear: number;
-  mar: number;
-  head_pitch: number;
-  drowsiness_level: number;
-  reason: string;
-  sos_score: number;
-  sos_triggered: boolean;
-  camera_available?: boolean;
-  face_detected?: boolean;
-  sos_label?: string;
-  sos_stable_seconds?: number;
-  sos_source?: string;
-  sos_bbox?: {
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-  } | null;
-  mediapipe_sos_label?: string;
-  mediapipe_sos_score?: number;
-  mediapipe_sos_stable_seconds?: number;
-  mediapipe_sos_stage?: number;
-  mediapipe_sos_triggered?: boolean;
-}
+import { calendarDate, formatEventTime } from '../../utils/eventDate';
+import { parseEventMetadata, toneForSosStatus, translateSosStatus } from '../../utils/events';
 
 interface DrowsinessEvent {
   id: number;
@@ -75,6 +54,7 @@ interface UserSettings {
   sos_hold_seconds: number;
   sound_enabled: boolean;
   auto_send_enabled: boolean;
+  profile_auto_send_enabled: boolean;
   email_retry_limit: number;
 }
 
@@ -128,29 +108,6 @@ const SOS_PENDING_CONFIRMATION_MS = 12_000;
 const SOS_GESTURE_COOLDOWN_MS = 500;
 const SOS_POST_CONFIRM_COOLDOWN_MS = 2_500;
 const SOS_CONFIRM_BANNER_MS = 4_000;
-const AI_INFER_INTERVAL_MS = 250;
-
-const emptyAiState: AiState = {
-  ear: 0,
-  mar: 0,
-  head_pitch: 0,
-  drowsiness_level: 0,
-  reason: 'chưa có dữ liệu AI',
-  sos_score: 0,
-  sos_triggered: false,
-  camera_available: false,
-  face_detected: false,
-  sos_label: 'unavailable',
-  sos_stable_seconds: 0,
-  sos_source: 'none',
-  sos_bbox: null,
-  mediapipe_sos_label: 'unavailable',
-  mediapipe_sos_score: 0,
-  mediapipe_sos_stable_seconds: 0,
-  mediapipe_sos_stage: 0,
-  mediapipe_sos_triggered: false,
-};
-
 const initialSosSequenceState: SosSequenceUiState = {
   state: 'IDLE',
   letters: [],
@@ -201,54 +158,6 @@ function translateReason(reason: string) {
   }
 }
 
-function translateSosStatus(status: string) {
-  switch (status) {
-    case 'confirmed':
-      return 'Đã xác nhận';
-    case 'sent':
-      return 'Đã gửi';
-    case 'captured':
-      return 'Đã lưu email demo';
-    case 'failed':
-      return 'Thất bại';
-    case 'pending':
-    case 'pending_confirmation':
-      return 'Đang xử lý';
-    case 'cancelled':
-      return 'Đã hủy';
-    default:
-      return status;
-  }
-}
-
-function toneForSosStatus(status: string): UiTone {
-  switch (status) {
-    case 'failed':
-      return 'danger';
-    case 'pending':
-    case 'pending_confirmation':
-      return 'warning';
-    case 'confirmed':
-    case 'sent':
-    case 'captured':
-      return 'success';
-    default:
-      return 'info';
-  }
-}
-
-function safeParseMeta(meta: string | null | undefined) {
-  if (!meta) {
-    return null;
-  }
-
-  try {
-    return JSON.parse(meta) as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-}
-
 function normalizeGestureLabel(label?: string): SosGestureLabel {
   const normalized = label?.trim().toLowerCase();
   if (normalized === 's') {
@@ -260,12 +169,8 @@ function normalizeGestureLabel(label?: string): SosGestureLabel {
   return null;
 }
 
-function formatCountdown(targetAt: number | null) {
-  if (!targetAt) {
-    return null;
-  }
-
-  const secondsLeft = Math.max(0, Math.ceil((targetAt - Date.now()) / 1000));
+function formatCountdown(secondsLeft: number | null) {
+  if (secondsLeft === null) return null;
   const minutes = Math.floor(secondsLeft / 60);
   const seconds = secondsLeft % 60;
   return minutes > 0 ? `${minutes}:${String(seconds).padStart(2, '0')}` : `${seconds}s`;
@@ -293,13 +198,13 @@ function formatGestureLabel(label: SosGestureLabel) {
 function formatSosSource(source?: string) {
   switch (source) {
     case 'model':
-      return 'Mo hinh SOS';
+      return 'Mô hình SOS';
     case 'mediapipe':
       return 'MediaPipe Hands';
     case 'model+mediapipe':
-      return 'Mo hinh + MediaPipe';
+      return 'Mô hình + MediaPipe';
     default:
-      return 'Chua xac dinh';
+      return 'Chưa xác định';
   }
 }
 
@@ -319,65 +224,47 @@ function formatMediaPipeStage(stage?: number, label?: string) {
   }
 }
 
-function normalizeSearchText(value: string) {
-  return value
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase();
-}
-
 export function DashboardPage() {
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const inferIntervalRef = useRef<number | null>(null);
   const alertToneContextRef = useRef<AudioContext | null>(null);
-  const isInferRunningRef = useRef(false);
   const lastAlertAtRef = useRef(0);
   const lastMediaPipeSosAtRef = useRef(0);
   const isSendingSosRef = useRef(false);
   const sosSequenceRef = useRef<SosSequenceUiState>(initialSosSequenceState);
   const queryClient = useQueryClient();
-  const [cameraError, setCameraError] = useState<string | null>(null);
-  const [cameraReady, setCameraReady] = useState(false);
+  const camera = useDashboardCamera();
+  const { videoRef, canvasRef, cameraReady, cameraError, aiState, aiError, isStartingCamera } = camera;
+  const locationRequest = useRef<Promise<LocationResult> | null>(null);
+  const lastLocation = useRef<{ value: LocationResult; receivedAt: number } | null>(null);
+  const soundAction = useAsyncAction();
+  const alertFallbackRef = useRef<number | undefined>(undefined);
+  const alertPlaybackId = useRef(0);
   const [locationLabel, setLocationLabel] = useState('Chưa lấy vị trí');
-  const [currentLocation, setCurrentLocation] = useState<LocationResult | null>(null);
-  const [sosMessage, setSosMessage] = useState<string | null>(null);
+  const [sosMessage, setSosMessage] = useState<{ level: UiTone; text: string } | null>(null);
   const [isSendingSos, setIsSendingSos] = useState(false);
-  const [isStartingCamera, setIsStartingCamera] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
-  const [soundEnabled, setSoundEnabled] = useState(true);
-  const [isUpdatingSound, setIsUpdatingSound] = useState(false);
   const [soundNotice, setSoundNotice] = useState<{ level: UiTone; message: string } | null>(null);
-  const [aiState, setAiState] = useState<AiState>(emptyAiState);
-  const [aiError, setAiError] = useState<string | null>(null);
+  const [sequenceSeconds, setSequenceSeconds] = useState<number | null>(null);
   const [sosSequence, setSosSequence] = useState<SosSequenceUiState>(initialSosSequenceState);
 
   const drowsinessQuery = useQuery({
     queryKey: ['drowsiness-events'],
-    queryFn: async () => (await apiClient.get<DrowsinessEvent[]>('/drowsiness/events')).data,
-    retry: false,
+    refetchInterval: cameraReady ? 15_000 : false,
+    queryFn: async ({ signal }) => (await apiClient.get<DrowsinessEvent[]>('/drowsiness/events', { signal })).data,
   });
 
   const sosHistoryQuery = useQuery({
     queryKey: ['sos-history'],
-    queryFn: async () => (await apiClient.get<SosEvent[]>('/sos/history')).data,
-    retry: false,
+    queryFn: async ({ signal }) => (await apiClient.get<SosEvent[]>('/sos/history', { signal })).data,
   });
 
   const settingsQuery = useQuery({
     queryKey: ['my-settings'],
-    queryFn: async () => (await apiClient.get<UserSettings>('/profile/settings')).data,
-    retry: false,
+    queryFn: async ({ signal }) => (await apiClient.get<UserSettings>('/profile/settings', { signal })).data,
   });
 
   const settings = settingsQuery.data;
-
-  useEffect(() => {
-    if (typeof settings?.sound_enabled === 'boolean') {
-      setSoundEnabled(settings.sound_enabled);
-    }
-  }, [settings?.sound_enabled]);
+  const soundEnabled = settings?.sound_enabled ?? false;
+  const autoSendEnabled = Boolean(settings?.auto_send_enabled && settings.profile_auto_send_enabled);
 
   useEffect(() => {
     if (!soundNotice) {
@@ -398,10 +285,7 @@ export function DashboardPage() {
     detectedGesture !== null && aiState.sos_score >= SOS_CONFIDENCE_THRESHOLD;
   const gestureIsStable =
     gestureIsConfident && (aiState.sos_stable_seconds ?? 0) >= SOS_STABLE_SECONDS;
-  const sequenceCountdown =
-    sosSequence.state === 'SOS_PENDING_CONFIRMATION'
-      ? formatCountdown(sosSequence.autoSendAt)
-      : formatCountdown(sosSequence.deadlineAt);
+  const sequenceCountdown = formatCountdown(sequenceSeconds);
   const sequenceIsActive = sosSequence.state !== 'IDLE';
   const sosEmergencyActive =
     isSendingSos ||
@@ -412,6 +296,8 @@ export function DashboardPage() {
   function applySosSequenceState(next: SosSequenceUiState) {
     sosSequenceRef.current = next;
     setSosSequence(next);
+    const deadline = next.autoSendAt ?? next.deadlineAt;
+    setSequenceSeconds(deadline ? Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) : null);
   }
 
   function resetSosSequence(
@@ -432,10 +318,6 @@ export function DashboardPage() {
   }
 
   useEffect(() => {
-    isSendingSosRef.current = isSendingSos;
-  }, [isSendingSos]);
-
-  useEffect(() => {
     if (!('speechSynthesis' in window)) {
       return;
     }
@@ -452,18 +334,31 @@ export function DashboardPage() {
     };
   }, []);
 
+  const initializeLocation = useEffectEvent(requestLocation);
   useEffect(() => {
-    void startCamera();
-    void requestLocation();
+    const startTimer = window.setTimeout(() => void initializeLocation(), 0);
     return () => {
-      stopCameraStream({ resetState: false });
+      window.clearTimeout(startTimer);
+      alertPlaybackId.current += 1;
+      window.clearTimeout(alertFallbackRef.current);
       window.speechSynthesis?.cancel();
       void alertToneContextRef.current?.close().catch(() => undefined);
       alertToneContextRef.current = null;
     };
   }, []);
 
+  const resetCameraAlerts = useEffectEvent(() => {
+    resetSosSequence();
+    lastAlertAtRef.current = 0;
+    alertPlaybackId.current += 1;
+    window.clearTimeout(alertFallbackRef.current);
+    window.speechSynthesis?.cancel();
+  });
   useEffect(() => {
+    if (!cameraReady || aiError) resetCameraAlerts();
+  }, [cameraReady, aiError]);
+
+  const checkDrowsiness = useEffectEvent(() => {
     if (!soundEnabled) {
       return;
     }
@@ -488,12 +383,16 @@ export function DashboardPage() {
 
     playAlertVoice(aiState.drowsiness_level);
     lastAlertAtRef.current = now;
+  });
+  useEffect(() => {
+    checkDrowsiness();
   }, [aiState, soundEnabled]);
 
-  useEffect(() => {
-    const timerId = window.setInterval(() => {
+  const tickSos = useEffectEvent(() => {
       const current = sosSequenceRef.current;
       const now = Date.now();
+      const deadline = current.autoSendAt ?? current.deadlineAt;
+      if (deadline) setSequenceSeconds(Math.max(0, Math.ceil((deadline - now) / 1000)));
 
       if (current.state === 'WAITING_FOR_O' && current.deadlineAt && now >= current.deadlineAt) {
         resetSosSequence(
@@ -514,8 +413,8 @@ export function DashboardPage() {
           message:
             'Đã nhận chuỗi S-O nhưng chưa hoàn tất S-O-S. Bạn có cần gửi SOS ngay không?',
           tone: 'warning',
-          deadlineAt: null,
-          autoSendAt: now + SOS_PENDING_CONFIRMATION_MS,
+          deadlineAt: now + SOS_PENDING_CONFIRMATION_MS,
+          autoSendAt: autoSendEnabled ? now + SOS_PENDING_CONFIRMATION_MS : null,
           holdLockLabel: current.holdLockLabel,
           cooldownUntil: now + SOS_GESTURE_COOLDOWN_MS,
         });
@@ -524,17 +423,18 @@ export function DashboardPage() {
 
       if (
         current.state === 'SOS_PENDING_CONFIRMATION' &&
-        current.autoSendAt &&
-        now >= current.autoSendAt &&
+        current.deadlineAt &&
+        now >= current.deadlineAt &&
         !isSendingSosRef.current
       ) {
-        if (soundEnabled) {
-          playSosVoice('Đang gửi SOS khẩn cấp.');
+        if (!current.autoSendAt || !autoSendEnabled) {
+          resetSosSequence('Đã hết thời gian chờ xác nhận SOS.', 'warning');
+          return;
         }
         applySosSequenceState({
           state: 'CONFIRMED',
           letters: ['S', 'O'],
-          message: 'Đã tự động gửi SOS từ trạng thái chờ xác nhận.',
+          message: 'Đang tự động gửi SOS từ trạng thái chờ xác nhận.',
           tone: 'danger',
           deadlineAt: now + SOS_CONFIRM_BANNER_MS,
           autoSendAt: null,
@@ -552,14 +452,14 @@ export function DashboardPage() {
       if (current.state === 'CONFIRMED' && current.deadlineAt && now >= current.deadlineAt) {
         resetSosSequence();
       }
-    }, 400);
-
-    return () => {
-      window.clearInterval(timerId);
-    };
-  }, [soundEnabled]);
-
+  });
   useEffect(() => {
+    if (!sequenceIsActive) return;
+    const timerId = window.setInterval(() => tickSos(), 250);
+    return () => window.clearInterval(timerId);
+  }, [sequenceIsActive]);
+
+  const processGesture = useEffectEvent(() => {
     const now = Date.now();
     const previous = sosSequenceRef.current;
     let next = previous;
@@ -659,25 +559,19 @@ export function DashboardPage() {
     }
 
     if (shouldTriggerSos) {
-      if (soundEnabled) {
-        playSosVoice('Đã xác nhận tín hiệu SOS.');
-      }
+
       void handleSos({
         triggerType: 'hand_gesture',
         note: nextTriggerNote,
         successMessage: nextSuccessMessage,
       });
     }
-  }, [
-    aiState.sos_label,
-    aiState.sos_score,
-    aiState.sos_stable_seconds,
-    gestureIsStable,
-    detectedGesture,
-    soundEnabled,
-  ]);
-
+  });
   useEffect(() => {
+    if (cameraReady && !aiError) processGesture();
+  }, [aiState, cameraReady, aiError]);
+
+  const processMediaPipeSos = useEffectEvent(() => {
     if (!aiState.mediapipe_sos_triggered || isSendingSosRef.current) {
       return;
     }
@@ -688,9 +582,7 @@ export function DashboardPage() {
     }
 
     lastMediaPipeSosAtRef.current = now;
-    if (soundEnabled) {
-      playSosVoice('Da phat hien SOS tu MediaPipe Hands.');
-    }
+
 
     void handleSos({
       triggerType: 'hand_gesture',
@@ -698,28 +590,10 @@ export function DashboardPage() {
         'SOS kich hoat tu MediaPipe Hands theo chuoi stage 1-2-3-2 trong duoi 3 giay.',
       successMessage: 'Da gui SOS tu MediaPipe Hands.',
     });
-  }, [aiState.mediapipe_sos_triggered, soundEnabled]);
-
-  function stopInferenceLoop() {
-    if (inferIntervalRef.current !== null) {
-      window.clearInterval(inferIntervalRef.current);
-      inferIntervalRef.current = null;
-    }
-  }
-
-  function stopCameraStream({ resetState }: { resetState: boolean }) {
-    stopInferenceLoop();
-    streamRef.current?.getTracks().forEach((track) => track.stop());
-    streamRef.current = null;
-    if (videoRef.current) {
-      videoRef.current.srcObject = null;
-    }
-    if (resetState) {
-      setCameraReady(false);
-      setAiState(emptyAiState);
-      resetSosSequence();
-    }
-  }
+  });
+  useEffect(() => {
+    if (cameraReady && !aiError) processMediaPipeSos();
+  }, [aiState.mediapipe_sos_triggered, cameraReady, aiError]);
 
   function getAlertToneContext() {
     if (typeof window === 'undefined' || !('AudioContext' in window)) {
@@ -772,7 +646,11 @@ export function DashboardPage() {
   }
 
   function playAlertVoice(level: number) {
+    const playbackId = ++alertPlaybackId.current;
+    let fallbackPlayed = false;
     const fallbackToTone = () => {
+      if (fallbackPlayed || playbackId !== alertPlaybackId.current) return;
+      fallbackPlayed = true;
       void playAlertTone(level);
     };
 
@@ -793,19 +671,18 @@ export function DashboardPage() {
     utterance.volume = 1;
 
     let speechStarted = false;
-    let fallbackTimerId: number | null = null;
+    window.clearTimeout(alertFallbackRef.current);
 
     utterance.onstart = () => {
+      if (playbackId !== alertPlaybackId.current) return;
       speechStarted = true;
-      if (fallbackTimerId !== null) {
-        window.clearTimeout(fallbackTimerId);
-      }
+      window.clearTimeout(alertFallbackRef.current);
     };
 
     utterance.onerror = () => {
-      if (!speechStarted) {
-        fallbackToTone();
-      }
+      if (playbackId !== alertPlaybackId.current) return;
+      window.clearTimeout(alertFallbackRef.current);
+      if (!speechStarted) fallbackToTone();
     };
 
     try {
@@ -819,7 +696,7 @@ export function DashboardPage() {
 
       window.speechSynthesis.cancel();
       window.speechSynthesis.speak(utterance);
-      fallbackTimerId = window.setTimeout(() => {
+      alertFallbackRef.current = window.setTimeout(() => {
         if (!speechStarted) {
           fallbackToTone();
         }
@@ -827,150 +704,6 @@ export function DashboardPage() {
     } catch {
       fallbackToTone();
     }
-  }
-
-  function playSosVoice(_message: string) {
-    // SOS is intentionally silent.
-    return;
-  }
-
-  function captureCurrentFrameDataUrl() {
-    if (!videoRef.current || !canvasRef.current) {
-      return null;
-    }
-
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-    if (video.videoWidth === 0 || video.videoHeight === 0) {
-      return null;
-    }
-
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    const context = canvas.getContext('2d');
-    if (!context) {
-      return null;
-    }
-
-    context.drawImage(video, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/jpeg', 0.85);
-  }
-
-  function startInferenceLoop() {
-    stopInferenceLoop();
-    inferIntervalRef.current = window.setInterval(() => {
-      void inferCurrentFrame();
-    }, AI_INFER_INTERVAL_MS);
-  }
-
-  async function inferCurrentFrame() {
-    if (isInferRunningRef.current) {
-      return;
-    }
-    if (!videoRef.current || !canvasRef.current) {
-      return;
-    }
-
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-    if (video.videoWidth === 0 || video.videoHeight === 0) {
-      return;
-    }
-
-    isInferRunningRef.current = true;
-    try {
-      const targetWidth = 480;
-      const scale = targetWidth / video.videoWidth;
-      canvas.width = targetWidth;
-      canvas.height = Math.max(270, Math.round(video.videoHeight * scale));
-      const context = canvas.getContext('2d');
-      if (!context) {
-        throw new Error('Không khởi tạo được vùng vẽ ảnh');
-      }
-      context.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const frameDataUrl = canvas.toDataURL('image/jpeg', 0.7);
-      const response = await apiClient.post<AiState>('/health/ai-infer', {
-        frame_data_url: frameDataUrl,
-      });
-      setAiState(response.data);
-      setAiError(null);
-    } catch (error: unknown) {
-      setAiError(getApiErrorMessage(error, 'Không xử lý được dữ liệu AI từ webcam'));
-    } finally {
-      isInferRunningRef.current = false;
-    }
-  }
-
-  async function startCamera() {
-    setIsStartingCamera(true);
-    try {
-      if (!navigator.mediaDevices?.getUserMedia) {
-        setCameraError(
-          'Trình duyệt không hỗ trợ camera hoặc trang chưa chạy trong môi trường an toàn.',
-        );
-        setCameraReady(false);
-        return;
-      }
-
-      if (
-        !window.isSecureContext &&
-        window.location.hostname !== 'localhost' &&
-        window.location.hostname !== '127.0.0.1'
-      ) {
-        setCameraError('Camera chỉ hoạt động trên HTTPS hoặc localhost.');
-        setCameraReady(false);
-        return;
-      }
-
-      stopCameraStream({ resetState: false });
-
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: 'user',
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-        },
-        audio: false,
-      });
-
-      streamRef.current = stream;
-
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play().catch(() => undefined);
-      }
-
-      setCameraReady(true);
-      setCameraError(null);
-      setAiState((prev) => ({ ...prev, camera_available: true }));
-      resetSosSequence();
-      startInferenceLoop();
-      void inferCurrentFrame();
-    } catch (error: unknown) {
-      const name =
-        typeof error === 'object' && error && 'name' in error ? String(error.name) : '';
-      if (name === 'NotAllowedError') {
-        setCameraError(
-          'Bạn đã từ chối quyền truy cập camera. Hãy cấp quyền trong trình duyệt rồi thử lại.',
-        );
-      } else if (name === 'NotFoundError') {
-        setCameraError('Không tìm thấy thiết bị camera trên máy này.');
-      } else {
-        setCameraError('Không mở được webcam. Kiểm tra quyền truy cập camera và thử lại.');
-      }
-      setCameraReady(false);
-      setAiState(emptyAiState);
-      resetSosSequence();
-      stopInferenceLoop();
-    } finally {
-      setIsStartingCamera(false);
-    }
-  }
-
-  function stopCamera() {
-    stopCameraStream({ resetState: true });
-    setCameraError(null);
-    setAiError(null);
   }
 
   function fallbackCoordinateLabel(latitude: number, longitude: number) {
@@ -999,11 +732,14 @@ export function DashboardPage() {
 
   async function reverseGeocode(latitude: number, longitude: number) {
     const fallback = fallbackCoordinateLabel(latitude, longitude);
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 2_000);
 
     try {
       const response = await fetch(
         `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${latitude}&lon=${longitude}&accept-language=vi`,
         {
+          signal: controller.signal,
           headers: {
             Accept: 'application/json',
           },
@@ -1030,109 +766,106 @@ export function DashboardPage() {
       return fallback;
     } catch {
       return fallback;
+    } finally {
+      window.clearTimeout(timeout);
     }
   }
 
-  async function getLocation() {
+  async function locate(): Promise<LocationResult> {
     if (import.meta.env.VITE_DEMO_MODE === 'true') {
-      const location = { latitude: 16.0544, longitude: 108.2022, address: 'Đà Nẵng (vị trí demo)' };
-      setCurrentLocation(location);
-      setLocationLabel(location.address);
-      return location;
+      return { latitude: 16.0544, longitude: 108.2022, address: 'Đà Nẵng (vị trí demo)' };
     }
-
-    return new Promise<LocationResult>((resolve) => {
-      if (!navigator.geolocation) {
-        resolve({
-          latitude: null,
-          longitude: null,
-          address: 'Trình duyệt không hỗ trợ định vị',
-        });
-        return;
+    const position = await new Promise<GeolocationPosition | null>((resolve) => {
+      if (!navigator.geolocation) return resolve(null);
+      const timeout = window.setTimeout(() => resolve(null), 7_000);
+      function finish(value: GeolocationPosition | null) {
+        window.clearTimeout(timeout);
+        resolve(value);
       }
 
       navigator.geolocation.getCurrentPosition(
-        async (position) => {
-          const latitude = position.coords.latitude;
-          const longitude = position.coords.longitude;
-          const address = await reverseGeocode(latitude, longitude);
-          setLocationLabel(address);
-          const result = { latitude, longitude, address };
-          setCurrentLocation(result);
-          resolve(result);
-        },
-        () => {
-          const fallback = {
-            latitude: null,
-            longitude: null,
-            address: 'Không lấy được vị trí, hệ thống sẽ dùng thông tin dự phòng',
-          };
-          setCurrentLocation(fallback);
-          resolve(fallback);
-        },
+        finish,
+        () => finish(null),
         { enableHighAccuracy: true, timeout: 7_000 },
       );
     });
+    if (!position) {
+      return {
+        latitude: null,
+        longitude: null,
+        address: 'Không lấy được vị trí, hệ thống sẽ dùng thông tin dự phòng',
+      };
+    }
+    const { latitude, longitude } = position.coords;
+    return { latitude, longitude, address: await reverseGeocode(latitude, longitude) };
   }
 
-  async function requestLocation() {
+  function requestLocation() {
+    if (locationRequest.current) return locationRequest.current;
     setIsLocating(true);
-    setLocationLabel('Đang tra cứu vị trí...');
-    const location = await getLocation();
-    setLocationLabel(location.address);
-    setIsLocating(false);
+    setLocationLabel('Đang tra cứu vị trí…');
+    const request = locate().catch((): LocationResult => ({
+      latitude: null, longitude: null, address: 'Không lấy được vị trí',
+    })).then((location) => {
+      lastLocation.current = { value: location, receivedAt: Date.now() };
+      setLocationLabel(location.address);
+      return location;
+    }).finally(() => {
+      locationRequest.current = null;
+      setIsLocating(false);
+    });
+    locationRequest.current = request;
+    return request;
   }
 
-  async function toggleSound() {
-    if (isUpdatingSound) {
-      return;
-    }
-
-    const previousSoundEnabled = soundEnabled;
-    const nextSoundEnabled = !previousSoundEnabled;
-
-    setSoundEnabled(nextSoundEnabled);
-    if (!nextSoundEnabled) {
-      window.speechSynthesis?.cancel();
-      void alertToneContextRef.current?.suspend().catch(() => undefined);
-    }
-
-    setIsUpdatingSound(true);
-    try {
-      const response = await apiClient.put<UserSettings>('/profile/settings', {
-        sound_enabled: nextSoundEnabled,
-      });
-      queryClient.setQueryData<UserSettings>(['my-settings'], response.data);
-      setSoundEnabled(response.data.sound_enabled);
-      setSoundNotice({
-        level: response.data.sound_enabled ? 'success' : 'warning',
-        message: response.data.sound_enabled
-          ? 'Âm thanh cảnh báo đã được bật.'
-          : 'Âm thanh cảnh báo đã được tắt.',
-      });
-    } catch (error: unknown) {
-      setSoundEnabled(previousSoundEnabled);
-      setSoundNotice({
-        level: 'danger',
-        message: getApiErrorMessage(error, 'Không cập nhật được trạng thái âm thanh.'),
-      });
-    } finally {
-      setIsUpdatingSound(false);
-    }
+  function toggleSound() {
+    if (!settings) return;
+    void soundAction.run(async () => {
+      try {
+        const { data } = await apiClient.put<UserSettings>('/profile/settings', { sound_enabled: !soundEnabled });
+        await queryClient.cancelQueries({ queryKey: ['my-settings'] });
+        queryClient.setQueryData(['my-settings'], data);
+        if (!data.sound_enabled) {
+          alertPlaybackId.current += 1;
+          window.clearTimeout(alertFallbackRef.current);
+          window.speechSynthesis?.cancel();
+          void alertToneContextRef.current?.suspend().catch(() => undefined);
+        }
+        setSoundNotice({
+          level: data.sound_enabled ? 'success' : 'warning',
+          message: data.sound_enabled ? 'Âm thanh cảnh báo đã được bật.' : 'Âm thanh cảnh báo đã được tắt.',
+        });
+      } catch (error: unknown) {
+        setSoundNotice({
+          level: 'danger',
+          message: getApiErrorMessage(error, 'Không cập nhật được trạng thái âm thanh.'),
+        });
+      }
+    });
   }
 
   async function handleSos(options: SosTriggerOptions = {}) {
+    if (isSendingSosRef.current) return;
+    isSendingSosRef.current = true;
+    if (sosSequenceRef.current.state === 'SOS_PENDING_CONFIRMATION') resetSosSequence();
     setIsSendingSos(true);
     setSosMessage(null);
+    const token = useAuthStore.getState().token;
+    let recorded = false;
     try {
-      const hasCachedCoordinates =
-        currentLocation &&
-        currentLocation.latitude !== null &&
-        currentLocation.longitude !== null;
-      const location = hasCachedCoordinates ? currentLocation : await getLocation();
-      const evidenceDataUrl = captureCurrentFrameDataUrl();
+      let evidenceDataUrl: string | null = null;
+      try {
+        evidenceDataUrl = camera.captureFrame();
+      } catch {
+        // The camera can disconnect during capture. Evidence is optional.
+      }
+      const cached = lastLocation.current;
+      const location = cached && cached.value.latitude !== null && Date.now() - cached.receivedAt <= 15_000
+        ? cached.value
+        : await requestLocation();
+      if (useAuthStore.getState().token !== token) return;
       const triggerType = options.triggerType ?? 'button';
-      const trigger = await apiClient.post('/sos/trigger', {
+      const trigger = await apiClient.post<SosEvent>('/sos/trigger', {
         trigger_type: triggerType,
         latitude: location.latitude,
         longitude: location.longitude,
@@ -1144,46 +877,30 @@ export function DashboardPage() {
             : 'SOS kích hoạt từ nút bấm giao diện người dùng.'),
         evidence_data_url: evidenceDataUrl,
       });
-      const confirmed = await apiClient.post('/sos/confirm', {
+      recorded = true;
+      if (useAuthStore.getState().token !== token) return;
+      const confirmed = await apiClient.post<SosEvent>('/sos/confirm', {
         sos_id: trigger.data.id,
         confirmed: true,
       });
-      const finalStatus = String(confirmed.data.status ?? '');
-      const isSent = finalStatus === 'sent' || finalStatus === 'confirmed';
-
-      if (isSent) {
-        setSosMessage(
-          options.successMessage ??
-            `Tín hiệu SOS đã được gửi. Trạng thái hiện tại: ${translateSosStatus(finalStatus)}.`,
-        );
-        if (soundEnabled) {
-          playSosVoice('Tín hiệu SOS đã được gửi.');
-        }
-      } else {
-        const pendingOrFailedMessage =
-          finalStatus === 'failed'
-            ? 'Hệ thống đã ghi nhận tín hiệu SOS nhưng gửi thất bại. Hãy kiểm tra cấu hình email hoặc lịch sử SOS.'
-            : `Tín hiệu SOS đã được ghi nhận. Trạng thái hiện tại: ${translateSosStatus(finalStatus)}.`;
-        setSosMessage(pendingOrFailedMessage);
-        if (soundEnabled) {
-          playSosVoice(
-            finalStatus === 'failed'
-              ? 'Gửi SOS thất bại.'
-              : 'Tín hiệu SOS đã được ghi nhận.',
-          );
-        }
-      }
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['sos-history'] }),
-        queryClient.invalidateQueries({ queryKey: ['drowsiness-events'] }),
-        queryClient.invalidateQueries({ queryKey: ['history-email'] }),
-      ]);
+      const finalStatus = confirmed.data.status;
+      setSosMessage({
+        level: toneForSosStatus(finalStatus),
+        text: finalStatus === 'sent'
+          ? options.successMessage ?? 'Tín hiệu SOS đã được gửi.'
+          : `Tín hiệu SOS đã được ghi nhận. Trạng thái: ${translateSosStatus(finalStatus)}.`,
+      });
     } catch (error: unknown) {
-      setSosMessage(getApiErrorMessage(error, 'Gửi SOS thất bại'));
-      if (soundEnabled) {
-        playSosVoice('Gửi SOS thất bại.');
-      }
+      setSosMessage({
+        level: 'danger',
+        text: recorded
+          ? 'Đã ghi nhận SOS. Hãy kiểm tra lịch sử vì chưa xác minh được kết quả gửi.'
+          : getApiErrorMessage(error, 'Không thể xác minh việc gửi SOS. Hãy kiểm tra lịch sử trước khi gửi lại.'),
+      });
     } finally {
+      void queryClient.invalidateQueries({ queryKey: ['sos-history'] });
+      void queryClient.invalidateQueries({ queryKey: ['history-email'] });
+      isSendingSosRef.current = false;
       setIsSendingSos(false);
     }
   }
@@ -1191,10 +908,10 @@ export function DashboardPage() {
   const drowsinessRows = useMemo<TableRow[]>(
     () =>
       (drowsinessQuery.data ?? []).slice(0, 6).map((item) => {
-        const meta = safeParseMeta(item.meta_json);
+        const meta = parseEventMetadata(item.meta_json);
         return {
           id: item.id,
-          time: new Date(item.event_time).toLocaleString(),
+          time: formatEventTime(item.event_time),
           type: translateReason(String(meta?.reason ?? 'normal')),
           severity: `Mức ${item.drowsiness_level}`,
           severityTone:
@@ -1217,7 +934,7 @@ export function DashboardPage() {
     () =>
       (sosHistoryQuery.data ?? []).slice(0, 6).map((item) => ({
         id: item.id,
-        time: new Date(item.event_time).toLocaleString(),
+        time: formatEventTime(item.event_time),
         type: item.trigger_type.includes('hand_gesture') ? 'SOS tay' : 'SOS nút bấm',
         severity: translateSosStatus(item.status),
         severityTone: toneForSosStatus(item.status),
@@ -1301,9 +1018,16 @@ export function DashboardPage() {
     },
   ];
 
-  const drowsinessState = describeDrowsinessLevel(aiState.drowsiness_level);
+  const hasFaceReading = cameraReady && !aiError && aiState.face_detected === true;
+  const drowsinessState = hasFaceReading
+    ? describeDrowsinessLevel(aiState.drowsiness_level)
+    : { label: 'Chưa có dữ liệu', tone: 'neutral' as const, description: 'Đặt khuôn mặt vào khung camera.' };
   const hasDangerAlert = aiState.drowsiness_level >= 2;
   const hasWarningAlert = aiState.drowsiness_level === 1;
+  const today = calendarDate(new Date());
+  const todayAlertCount = useMemo(() => drowsinessQuery.data?.filter(
+    (event) => event.alert_triggered && calendarDate(event.event_time) === today,
+  ).length, [drowsinessQuery.data, today]);
 
   const cameraStatuses = [
     {
@@ -1433,20 +1157,23 @@ export function DashboardPage() {
         statuses={cameraStatuses}
         actions={[
           {
+            id: 'start',
             label: isStartingCamera ? 'Đang mở camera...' : 'Bật camera',
             onClick: () => {
-              void startCamera();
+              void camera.startCamera();
             },
-            disabled: isStartingCamera,
+            disabled: isStartingCamera || cameraReady,
             icon: Power,
           },
           {
+            id: 'stop',
             label: 'Tắt camera',
-            onClick: stopCamera,
-            disabled: !cameraReady,
+            onClick: camera.stopCamera,
+            disabled: !cameraReady && !isStartingCamera,
             icon: VideoOff,
           },
           {
+            id: 'locate',
             label: isLocating ? 'Đang lấy vị trí...' : 'Lấy vị trí',
             onClick: () => {
               void requestLocation();
@@ -1455,7 +1182,8 @@ export function DashboardPage() {
             icon: Crosshair,
           },
           {
-            label: isUpdatingSound
+            id: 'sound',
+            label: soundAction.pending
               ? 'Đang cập nhật âm thanh...'
               : soundEnabled
                 ? 'Tắt âm thanh'
@@ -1463,14 +1191,12 @@ export function DashboardPage() {
             onClick: () => {
               void toggleSound();
             },
-            disabled: isUpdatingSound,
+            disabled: soundAction.pending || !settings,
             icon: soundEnabled ? VolumeX : Volume2,
           },
         ]}
         onSos={() => {
-          if (soundEnabled) {
-            playSosVoice('Đang gửi SOS khẩn cấp.');
-          }
+
           void handleSos({
             triggerType: 'button',
             note: 'Người dùng bấm nút SOS thủ công trên dashboard.',
@@ -1482,7 +1208,7 @@ export function DashboardPage() {
         mirrorVideo
         footer={cameraFooter}
         overlay={
-          <div className="pointer-events-none absolute left-4 top-4 max-w-[calc(100%-2rem)] rounded-[24px] border border-white/10 bg-slate-950/60 px-4 py-3 text-white backdrop-blur">
+          <div className="pointer-events-none absolute left-4 top-4 hidden sm:block max-w-[calc(100%-2rem)] rounded-[24px] border border-white/10 bg-slate-950/60 px-4 py-3 text-white backdrop-blur">
             <p className="text-[11px] font-semibold uppercase tracking-[0.24em] text-slate-300">
               Nhận diện cử chỉ SOS
             </p>
@@ -1529,11 +1255,7 @@ export function DashboardPage() {
             <AlertBanner
               level={sosSequence.tone}
               title="Trạng thái chuỗi SOS"
-              description={
-                sequenceCountdown
-                  ? `${sosSequence.message} Còn lại ${sequenceCountdown}.`
-                  : sosSequence.message
-              }
+              description={sosSequence.message}
             />
           ) : null}
           {hasDangerAlert ? (
@@ -1556,12 +1278,19 @@ export function DashboardPage() {
           {aiError ? <AlertBanner level="danger" title="Sự cố AI" description={aiError} /> : null}
           {sosMessage ? (
             <AlertBanner
-              level={normalizeSearchText(sosMessage).includes('that bai') ? 'danger' : 'success'}
+              level={sosMessage.level}
               title="Trạng thái SOS"
-              description={sosMessage}
+              description={sosMessage.text}
             />
           ) : null}
 
+          {settingsQuery.isError && (
+            <div className="space-y-3">
+              <AlertBanner level="warning" title="Không tải được cài đặt giám sát"
+                description={getApiErrorMessage(settingsQuery.error, 'Kiểm tra kết nối và thử lại.')} />
+              <button type="button" className="ghost-btn" onClick={() => void settingsQuery.refetch()}>Thử lại</button>
+            </div>
+          )}
           {soundNotice ? (
             <AlertBanner
               level={soundNotice.level}
@@ -1580,16 +1309,17 @@ export function DashboardPage() {
                     Xác nhận SOS đang chờ
                   </h3>
                   <p className="mt-2 text-sm leading-6 text-slate-700">
-                    Đã nhận chuỗi S-O nhưng chưa có chữ S cuối. Nếu bạn không phản hồi, hệ thống
-                    sẽ tự động gửi SOS sau {sequenceCountdown ?? 'ít giây'}.
+                    Đã nhận chuỗi S-O nhưng chưa có chữ S cuối. {
+                      sosSequence.autoSendAt && autoSendEnabled
+                        ? `Hệ thống sẽ tự động gửi SOS sau ${sequenceCountdown ?? 'ít giây'}.`
+                        : `Hãy xác nhận gửi SOS trong ${sequenceCountdown ?? 'thời gian còn lại'}.`
+                    }
                   </p>
                   <div className="mt-4 flex flex-col gap-3 sm:flex-row">
                     <button
                       type="button"
                       onClick={() => {
-                        if (soundEnabled) {
-                          playSosVoice('Đang gửi SOS khẩn cấp.');
-                        }
+
                         applySosSequenceState({
                           state: 'CONFIRMED',
                           letters: ['S', 'O'],
@@ -1672,7 +1402,7 @@ export function DashboardPage() {
                 <span className="font-semibold text-ink">
                   {aiState.mediapipe_sos_label && aiState.mediapipe_sos_label !== 'unavailable'
                     ? `${formatMediaPipeStage(aiState.mediapipe_sos_stage, aiState.mediapipe_sos_label)} (${(aiState.mediapipe_sos_stable_seconds ?? 0).toFixed(1)}s)`
-                    : 'Chua co tin hieu'}
+                    : 'Chưa có tín hiệu'}
                 </span>
               </div>
               <div className="flex items-center justify-between rounded-2xl bg-slate-50/80 px-4 py-3">
@@ -1698,7 +1428,7 @@ export function DashboardPage() {
         <div className="space-y-4">
           <MetricBar
             label="EAR - Eye Aspect Ratio"
-            value={aiState.ear}
+            value={hasFaceReading ? aiState.ear : null}
             warning={(settings?.ear_threshold ?? 0.21) + 0.03}
             danger={settings?.ear_threshold ?? 0.21}
             direction="low"
@@ -1706,14 +1436,14 @@ export function DashboardPage() {
           />
           <MetricBar
             label="MAR - Mouth Aspect Ratio"
-            value={aiState.mar}
+            value={hasFaceReading ? aiState.mar : null}
             warning={(settings?.mar_threshold ?? 0.6) * 0.92}
             danger={settings?.mar_threshold ?? 0.6}
             description="Tăng cao liên tục cho thấy ngáp hoặc mệt mỏi."
           />
           <MetricBar
             label="Tư thế đầu"
-            value={Math.abs(aiState.head_pitch)}
+            value={hasFaceReading ? Math.abs(aiState.head_pitch) : null}
             max={40}
             warning={(settings?.head_pose_threshold ?? 15) * 0.8}
             danger={settings?.head_pose_threshold ?? 15}
@@ -1726,15 +1456,15 @@ export function DashboardPage() {
       <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-3">
         <StatCard
           title="Cảnh báo hôm nay"
-          value={drowsinessQuery.data?.length ?? drowsinessRows.length}
+          value={todayAlertCount ?? '—'}
           hint="Số cảnh báo buồn ngủ đã được ghi nhận trong ngày."
           icon={AlertTriangle}
           tone={hasDangerAlert ? 'danger' : 'warning'}
           trend={hasDangerAlert ? 'Realtime risk detected' : 'Theo dõi liên tục'}
         />
         <StatCard
-          title="SOS đã gửi"
-          value={sosHistoryQuery.data?.length ?? sosRows.length}
+          title="Sự kiện SOS"
+          value={sosHistoryQuery.data?.length ?? '—'}
           hint="Bao gồm chờ xác nhận, gửi thành công và thất bại."
           icon={Siren}
           tone={sosEmergencyActive ? 'danger' : sequenceIsActive ? 'warning' : 'info'}
@@ -1761,6 +1491,7 @@ export function DashboardPage() {
           title="Lịch sử cảnh báo ngủ gật"
           subtitle="Các cảnh báo gần nhất từ phiên theo dõi hiện tại hoặc dữ liệu backend."
           rows={drowsinessRows}
+          query={drowsinessQuery}
           columns={drowsinessColumns}
           rowKey={(row) => row.id}
           caption="Bảng rút gọn ưu tiên các sự kiện mới nhất để tài xế kiểm tra nhanh."
@@ -1769,6 +1500,7 @@ export function DashboardPage() {
           title="Lịch sử SOS"
           subtitle="Sự kiện SOS theo nút bấm hoặc chuỗi cử chỉ tay được hệ thống ghi nhận."
           rows={sosRows}
+          query={sosHistoryQuery}
           columns={sosColumns}
           rowKey={(row) => row.id}
           caption="Khi backend hoạt động, lịch sử này sẽ đồng bộ theo trạng thái gửi thực tế."
@@ -1792,7 +1524,7 @@ export function DashboardPage() {
               'Nhận diện chữ S đầu tiên ổn định, sau đó chuyển sang chờ chữ O.',
               'Nhận đủ chữ O trong 30 giây, hệ thống tiếp tục chờ chữ S cuối.',
               'Nếu có đủ chữ S cuối, hệ thống lấy vị trí, phát cảnh báo và gửi SOS ngay.',
-              'Nếu chỉ có S-O sau 2 phút, hệ thống mở cửa sổ xác nhận và tự động gửi sau 10-15 giây nếu không có phản hồi.',
+              'Nếu chỉ có S-O sau 2 phút, hệ thống chờ xác nhận thêm 12 giây. Tự động gửi khi tính năng này được bật.',
             ].map((step, index) => (
               <li key={step} className="flex gap-4">
                 <div className="flex flex-col items-center">

@@ -14,8 +14,21 @@ DbSession = Annotated[Session, Depends(get_db)]
 TokenDep = Annotated[str, Depends(oauth2_scheme)]
 
 
-def get_current_user(db: DbSession, token: TokenDep) -> User:
-    payload = decode_token(token)
+def get_token_claims(token: TokenDep) -> dict:
+    try:
+        return decode_token(token)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail='Phiên đăng nhập không hợp lệ hoặc đã hết hạn',
+            headers={'WWW-Authenticate': 'Bearer'},
+        ) from exc
+
+
+TokenClaims = Annotated[dict, Depends(get_token_claims)]
+
+
+def get_current_user(db: DbSession, payload: TokenClaims) -> User:
     if payload.get('role') != 'user':
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail='Token người dùng không hợp lệ')
     user = db.query(User).filter(User.id == int(payload['sub']), User.is_active.is_(True)).first()
@@ -26,8 +39,7 @@ def get_current_user(db: DbSession, token: TokenDep) -> User:
     return user
 
 
-def get_current_admin(db: DbSession, token: TokenDep) -> Admin:
-    payload = decode_token(token)
+def get_current_admin(db: DbSession, payload: TokenClaims) -> Admin:
     if payload.get('role') not in {'admin', 'super_admin'}:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail='Token quản trị không hợp lệ')
     admin = db.query(Admin).filter(Admin.id == int(payload['sub']), Admin.is_active.is_(True)).first()

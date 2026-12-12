@@ -1,40 +1,64 @@
 import { create } from 'zustand';
 
-type Role = 'guest' | 'user' | 'admin' | 'super_admin';
+export type AuthRole = 'user' | 'admin' | 'super_admin';
+type Role = 'guest' | AuthRole;
 
 const TOKEN_KEY = 'token';
 const ROLE_KEY = 'role';
 
-function readToken() {
-  return sessionStorage.getItem(TOKEN_KEY);
+export function isAuthRole(role: unknown): role is AuthRole {
+  return role === 'user' || role === 'admin' || role === 'super_admin';
 }
 
-function readRole(): Role {
-  return (sessionStorage.getItem(ROLE_KEY) as Role | null) ?? 'guest';
+function readSession(): Pick<AuthState, 'token' | 'role'> {
+  try {
+    const token = sessionStorage.getItem(TOKEN_KEY);
+    const role = sessionStorage.getItem(ROLE_KEY);
+    if (token && isAuthRole(role)) return { token, role };
+  } catch {
+    // Keep the app usable when the browser blocks storage.
+  }
+  return { token: null, role: 'guest' };
 }
 
 interface AuthState {
   token: string | null;
   role: Role;
-  setAuth: (token: string, role: Role) => void;
-  logout: () => void;
+  sessionEnd: { expired: boolean; notice?: string } | null;
+  setAuth: (token: string, role: AuthRole) => void;
+  logout: (options?: { expired?: boolean; notice?: string }) => void;
 }
 
 export const useAuthStore = create<AuthState>((set) => ({
-  token: readToken(),
-  role: readRole(),
+  ...readSession(),
+  sessionEnd: null,
   setAuth: (token, role) => {
-    sessionStorage.setItem(TOKEN_KEY, token);
-    sessionStorage.setItem(ROLE_KEY, role);
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(ROLE_KEY);
-    set({ token, role });
+    try {
+      sessionStorage.setItem(TOKEN_KEY, token);
+      sessionStorage.setItem(ROLE_KEY, role);
+    } catch {
+      // The in-memory session remains available for the current visit.
+    }
+    removeLegacySession();
+    set({ token, role, sessionEnd: null });
   },
-  logout: () => {
-    sessionStorage.removeItem(TOKEN_KEY);
-    sessionStorage.removeItem(ROLE_KEY);
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(ROLE_KEY);
-    set({ token: null, role: 'guest' });
+  logout: (options) => {
+    try {
+      sessionStorage.removeItem(TOKEN_KEY);
+      sessionStorage.removeItem(ROLE_KEY);
+    } catch {
+      // The in-memory session still ends.
+    }
+    removeLegacySession();
+    set({ token: null, role: 'guest', sessionEnd: { expired: options?.expired ?? false, notice: options?.notice } });
   },
 }));
+
+function removeLegacySession() {
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(ROLE_KEY);
+  } catch {
+    // Some browser privacy settings disable local storage.
+  }
+}

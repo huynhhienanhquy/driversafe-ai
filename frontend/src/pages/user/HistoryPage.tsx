@@ -4,10 +4,10 @@ import { useQuery } from '@tanstack/react-query';
 import { CalendarRange, Filter, MailOpen, Search, TriangleAlert } from 'lucide-react';
 
 import { apiClient } from '../../api/client';
-import { AlertBanner } from '../../components/AlertBanner';
 import { EventTable, type EventTableColumn } from '../../components/EventTable';
 import { cx, toneChip, type UiTone } from '../../components/ui';
-import { getApiErrorMessage } from '../../utils/apiError';
+import { calendarDate, formatEventTime } from '../../utils/eventDate';
+import { parseEventMetadata } from '../../utils/events';
 
 interface DrowsinessEvent {
   id: number;
@@ -98,50 +98,32 @@ function describeDrowsiness(reason: string | undefined) {
   }
 }
 
-function safeParseMeta(meta: string | null | undefined) {
-  if (!meta) {
-    return null;
-  }
-
-  try {
-    return JSON.parse(meta) as Record<string, number | string | undefined>;
-  } catch {
-    return null;
-  }
-}
-
 export function HistoryPage() {
   const [dateFilter, setDateFilter] = useState('');
   const [levelFilter, setLevelFilter] = useState('all');
-  const [typeFilter, setTypeFilter] = useState('all');
+  const [typeFilter, setTypeFilter] = useState('');
   const [selectedEmailId, setSelectedEmailId] = useState<number | null>(null);
 
-  const deferredFilters = useDeferredValue({
-    dateFilter,
-    levelFilter,
-    typeFilter,
-  });
+  const search = useDeferredValue(typeFilter).trim().toLocaleLowerCase('vi');
 
   const drowsinessQuery = useQuery({
-    queryKey: ['history-drowsiness'],
-    queryFn: async () => (await apiClient.get<DrowsinessEvent[]>('/drowsiness/events')).data,
-    retry: false,
+    queryKey: ['drowsiness-events'],
+    queryFn: async ({ signal }) => (await apiClient.get<DrowsinessEvent[]>('/drowsiness/events', { signal })).data,
   });
 
   const emailQuery = useQuery({
     queryKey: ['history-email'],
-    queryFn: async () => (await apiClient.get<EmailLog[]>('/sos/email-history')).data,
-    retry: false,
+    queryFn: async ({ signal }) => (await apiClient.get<EmailLog[]>('/sos/email-history', { signal })).data,
   });
 
   const drowsinessRows = useMemo<DrowsinessHistoryRow[]>(
     () =>
       (drowsinessQuery.data ?? []).map((item) => {
-        const meta = safeParseMeta(item.meta_json);
+        const meta = parseEventMetadata(item.meta_json);
         return {
           id: item.id,
-          time: new Date(item.event_time).toLocaleString(),
-          date: item.event_time.slice(0, 10),
+          time: formatEventTime(item.event_time),
+          date: calendarDate(item.event_time),
           cause: describeDrowsiness(String(meta?.reason ?? 'unknown')),
           level: `Mức ${item.drowsiness_level}`,
           levelValue: item.drowsiness_level,
@@ -164,8 +146,8 @@ export function HistoryPage() {
     () =>
       (emailQuery.data ?? []).map((item) => ({
         id: item.id,
-        time: new Date(item.created_at).toLocaleString(),
-        date: item.created_at.slice(0, 10),
+        time: formatEventTime(item.created_at),
+        date: calendarDate(item.created_at),
         recipient: item.recipient_email,
         emailType: item.subject,
         status: translateEmailStatus(item.status),
@@ -180,28 +162,24 @@ export function HistoryPage() {
   const filteredDrowsiness = useMemo(
     () =>
       drowsinessRows.filter((row) => {
-        const matchesDate = !deferredFilters.dateFilter || row.date === deferredFilters.dateFilter;
+        const matchesDate = !dateFilter || row.date === dateFilter;
         const matchesLevel =
-          deferredFilters.levelFilter === 'all' ||
-          row.levelValue.toString() === deferredFilters.levelFilter;
-        const matchesType =
-          deferredFilters.typeFilter === 'all' ||
-          row.cause.toLowerCase().includes(deferredFilters.typeFilter.toLowerCase());
+          levelFilter === 'all' ||
+          row.levelValue.toString() === levelFilter;
+        const matchesType = row.cause.toLocaleLowerCase('vi').includes(search);
         return matchesDate && matchesLevel && matchesType;
       }),
-    [drowsinessRows, deferredFilters],
+    [drowsinessRows, dateFilter, levelFilter, search],
   );
 
   const filteredEmails = useMemo(
     () =>
       emailRows.filter((row) => {
-        const matchesDate = !deferredFilters.dateFilter || row.date === deferredFilters.dateFilter;
-        const matchesType =
-          deferredFilters.typeFilter === 'all' ||
-          row.emailType.toLowerCase().includes(deferredFilters.typeFilter.toLowerCase());
+        const matchesDate = !dateFilter || row.date === dateFilter;
+        const matchesType = row.emailType.toLocaleLowerCase('vi').includes(search);
         return matchesDate && matchesType;
       }),
-    [emailRows, deferredFilters],
+    [emailRows, dateFilter, search],
   );
 
   const selectedEmail =
@@ -253,13 +231,6 @@ export function HistoryPage() {
     },
   ];
 
-  const drowsinessError = drowsinessQuery.error
-    ? getApiErrorMessage(drowsinessQuery.error, 'Không tải được lịch sử cảnh báo buồn ngủ.')
-    : null;
-  const emailError = emailQuery.error
-    ? getApiErrorMessage(emailQuery.error, 'Không tải được lịch sử email.')
-    : null;
-
   return (
     <div className="space-y-6">
       <section className="card p-5">
@@ -282,14 +253,14 @@ export function HistoryPage() {
               <CalendarRange size={14} />
               Theo ngày
             </div>
-            <input type="date" className="w-full bg-transparent text-sm text-slate-700 outline-none" value={dateFilter} onChange={(e) => setDateFilter(e.target.value)} />
+            <input type="date" className="w-full min-w-0 bg-transparent text-sm text-slate-700" value={dateFilter} onChange={(e) => setDateFilter(e.target.value)} />
           </label>
           <label className="rounded-[24px] border border-slate-200 bg-white/70 px-4 py-3">
             <div className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.22em] text-slate-500">
               <TriangleAlert size={14} />
               Theo mức độ
             </div>
-            <select className="w-full bg-transparent text-sm text-slate-700 outline-none" value={levelFilter} onChange={(e) => setLevelFilter(e.target.value)}>
+            <select className="w-full min-w-0 bg-transparent text-sm text-slate-700" value={levelFilter} onChange={(e) => setLevelFilter(e.target.value)}>
               <option value="all">Tất cả</option>
               <option value="0">Mức 0</option>
               <option value="1">Mức 1</option>
@@ -305,7 +276,7 @@ export function HistoryPage() {
             <div className="flex items-center gap-3">
               <Search size={16} className="text-slate-400" />
               <input
-                className="w-full bg-transparent text-sm text-slate-700 outline-none"
+                className="w-full min-w-0 bg-transparent text-sm text-slate-700"
                 placeholder="Ví dụ: ngáp, SOS, khẩn cấp..."
                 value={typeFilter}
                 onChange={(e) => setTypeFilter(e.target.value)}
@@ -315,25 +286,11 @@ export function HistoryPage() {
         </div>
       </section>
 
-      {drowsinessError ? (
-        <AlertBanner
-          level="warning"
-          title="Không tải được lịch sử buồn ngủ"
-          description={drowsinessError}
-        />
-      ) : null}
-      {emailError ? (
-        <AlertBanner
-          level="warning"
-          title="Không tải được lịch sử email"
-          description={emailError}
-        />
-      ) : null}
-
       <EventTable
         title="Lịch sử cảnh báo buồn ngủ"
         subtitle="Theo dõi chi tiết nguyên nhân, mức độ và các chỉ số AI ghi nhận được."
         rows={filteredDrowsiness}
+        query={drowsinessQuery}
         columns={drowsinessColumns}
         rowKey={(row) => row.id}
         emptyText="Không có bản ghi buồn ngủ phù hợp bộ lọc."
@@ -344,6 +301,7 @@ export function HistoryPage() {
           title="Lịch sử email / SOS"
           subtitle="Log gửi email cảnh báo và SOS tới liên hệ khẩn cấp hoặc cơ quan tiếp nhận."
           rows={filteredEmails}
+          query={emailQuery}
           columns={emailColumns}
           rowKey={(row) => row.id}
           emptyText="Không có bản ghi email phù hợp bộ lọc."

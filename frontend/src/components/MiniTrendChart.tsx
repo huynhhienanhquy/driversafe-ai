@@ -42,7 +42,7 @@ export function MiniTrendChart({
 
   return (
     <section className="card p-5">
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h3 className="font-display text-xl font-semibold text-ink">{title}</h3>
           <p className="mt-1 text-sm text-slate-500">{subtitle}</p>
@@ -53,7 +53,7 @@ export function MiniTrendChart({
       </div>
 
       <div className="mt-6">
-        <svg viewBox="0 0 100 100" className="h-48 w-full overflow-visible">
+        <svg aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none" className="h-48 w-full overflow-visible">
           <polygon points={areaPoints} className={toneFill[tone]} />
           <polyline
             points={points}
@@ -77,7 +77,7 @@ export function MiniTrendChart({
         </svg>
       </div>
 
-      <div className="mt-3 grid grid-cols-7 gap-2 text-center text-xs text-slate-500">
+      <div className="mt-3 grid grid-cols-7 gap-0.5 text-center text-[10px] text-slate-500 sm:gap-2 sm:text-xs">
         {labels.map((label, index) => (
           <div key={label}>
             <div className="font-medium text-slate-600">{values[index]}</div>

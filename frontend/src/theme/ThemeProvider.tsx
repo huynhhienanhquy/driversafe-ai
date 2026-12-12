@@ -1,4 +1,4 @@
-import { createContext, type ReactNode, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo, useState } from 'react';
 
 export type ThemeMode = 'light' | 'night';
 
@@ -18,9 +18,11 @@ function resolveInitialTheme(): ThemeMode {
     return 'light';
   }
 
-  const storedTheme = window.localStorage.getItem(STORAGE_KEY);
-  if (storedTheme === 'light' || storedTheme === 'night') {
-    return storedTheme;
+  try {
+    const storedTheme = window.localStorage.getItem(STORAGE_KEY);
+    if (storedTheme === 'light' || storedTheme === 'night') return storedTheme;
+  } catch {
+    // Use the system preference when browser storage is unavailable.
   }
 
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'night' : 'light';
@@ -29,13 +31,17 @@ function resolveInitialTheme(): ThemeMode {
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setTheme] = useState<ThemeMode>(() => resolveInitialTheme());
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = document.documentElement;
     const isNight = theme === 'night';
 
     root.classList.toggle('theme-night', isNight);
     root.style.colorScheme = isNight ? 'dark' : 'light';
-    window.localStorage.setItem(STORAGE_KEY, theme);
+    try {
+      window.localStorage.setItem(STORAGE_KEY, theme);
+    } catch {
+      // The current theme stays applied for this visit.
+    }
   }, [theme]);
 
   const value = useMemo<ThemeContextValue>(
