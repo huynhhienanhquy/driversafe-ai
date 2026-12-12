@@ -5,25 +5,7 @@ import sys
 import types
 from typing import Any
 
-
-class _DummyAxes3D:
-    def view_init(self, *args: Any, **kwargs: Any) -> None:
-        return None
-
-    def scatter3D(self, *args: Any, **kwargs: Any) -> None:
-        return None
-
-    def plot3D(self, *args: Any, **kwargs: Any) -> None:
-        return None
-
-
-class _DummyFigure:
-    def add_subplot(self, *args: Any, **kwargs: Any) -> _DummyAxes3D:
-        return _DummyAxes3D()
-
-
-def _noop(*args: Any, **kwargs: Any) -> None:
-    return None
+from ai_engine.matplotlib_stub import PYPLOT_FUNCTIONS, noop
 
 
 def _install_matplotlib_stub() -> None:
@@ -32,16 +14,11 @@ def _install_matplotlib_stub() -> None:
     matplotlib_module.__package__ = 'matplotlib'
     matplotlib_module.__path__ = []
     matplotlib_module.__version__ = '0.0-stub'
-    matplotlib_module.use = _noop
+    matplotlib_module.use = noop
 
     pyplot_module = types.ModuleType('matplotlib.pyplot')
     pyplot_module.__package__ = 'matplotlib'
-    pyplot_module.figure = lambda *args, **kwargs: _DummyFigure()
-    pyplot_module.axes = lambda *args, **kwargs: _DummyAxes3D()
-    pyplot_module.show = _noop
-    pyplot_module.close = _noop
-    pyplot_module.gca = lambda *args, **kwargs: _DummyAxes3D()
-    pyplot_module.subplots = lambda *args, **kwargs: (_DummyFigure(), _DummyAxes3D())
+    pyplot_module.__dict__.update(PYPLOT_FUNCTIONS)
 
     matplotlib_module.pyplot = pyplot_module
 

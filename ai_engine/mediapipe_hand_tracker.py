@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
-from typing import Any
+from typing import Any, TypedDict
 
 import cv2
 
@@ -10,8 +9,7 @@ from ai_engine.safe_mediapipe import load_mediapipe
 mp, _MEDIAPIPE_IMPORT_ERROR, _MEDIAPIPE_IMPORT_NOTE = load_mediapipe()
 
 
-@dataclass(slots=True)
-class HandLandmarkPoint:
+class HandLandmarkPoint(TypedDict):
     hand_index: int
     landmark_id: int
     x: float
@@ -102,15 +100,12 @@ class MediaPipeHandTracker:
             }
 
         should_draw = self.draw_landmarks_enabled if draw is None else draw
-        working_frame = cv2.flip(frame, 1) if self.flip_for_selfie_view else frame.copy()
-        rgb_frame = cv2.cvtColor(working_frame, cv2.COLOR_BGR2RGB)
+        annotated_frame = cv2.flip(frame, 1) if self.flip_for_selfie_view else frame.copy()
+        rgb_frame = cv2.cvtColor(annotated_frame, cv2.COLOR_BGR2RGB)
         rgb_frame.flags.writeable = False
         results = self.hands.process(rgb_frame)
-        rgb_frame.flags.writeable = True
-
-        annotated_frame = working_frame.copy()
         height, width = annotated_frame.shape[:2]
-        landmarks: list[dict[str, Any]] = []
+        landmarks: list[HandLandmarkPoint] = []
         handedness = self._extract_handedness(results)
 
         if results.multi_hand_landmarks:
@@ -138,47 +133,6 @@ class MediaPipeHandTracker:
             "landmarks": landmarks,
             "hand_count": len(results.multi_hand_landmarks or []),
             "handedness": handedness,
-        }
-
-    def analyze_landmarks_for_future_sos(self, landmarks: list[dict[str, Any]]) -> dict[str, Any]:
-        """
-        Optional helper for future SOS research.
-        This method does NOT run automatically and does NOT replace the current SOS system.
-        """
-        hands: dict[int, list[dict[str, Any]]] = {}
-        for point in landmarks:
-            hands.setdefault(int(point["hand_index"]), []).append(point)
-
-        summaries: list[dict[str, Any]] = []
-        for hand_index, points in sorted(hands.items()):
-            pixel_x_values = [int(point["pixel_x"]) for point in points]
-            pixel_y_values = [int(point["pixel_y"]) for point in points]
-            depth_values = [float(point["z"]) for point in points]
-
-            summaries.append(
-                {
-                    "hand_index": hand_index,
-                    "landmark_count": len(points),
-                    "bounding_box": {
-                        "left": min(pixel_x_values),
-                        "top": min(pixel_y_values),
-                        "right": max(pixel_x_values),
-                        "bottom": max(pixel_y_values),
-                    },
-                    "center": {
-                        "x": int(sum(pixel_x_values) / len(pixel_x_values)),
-                        "y": int(sum(pixel_y_values) / len(pixel_y_values)),
-                    },
-                    "depth_range": {
-                        "min_z": min(depth_values),
-                        "max_z": max(depth_values),
-                    },
-                }
-            )
-
-        return {
-            "hand_count": len(summaries),
-            "hands": summaries,
         }
 
     def run_webcam_demo(self, source: int | str = 0, window_name: str = "MediaPipe Hands Demo") -> None:
@@ -233,23 +187,21 @@ class MediaPipeHandTracker:
         hand_landmarks: Any,
         frame_width: int,
         frame_height: int,
-    ) -> list[dict[str, Any]]:
-        points: list[dict[str, Any]] = []
+    ) -> list[HandLandmarkPoint]:
+        points: list[HandLandmarkPoint] = []
+        max_x = max(frame_width - 1, 0)
+        max_y = max(frame_height - 1, 0)
         for landmark_id, landmark in enumerate(hand_landmarks.landmark):
-            pixel_x = min(max(int(landmark.x * frame_width), 0), max(frame_width - 1, 0))
-            pixel_y = min(max(int(landmark.y * frame_height), 0), max(frame_height - 1, 0))
             points.append(
-                asdict(
-                    HandLandmarkPoint(
-                        hand_index=hand_index,
-                        landmark_id=landmark_id,
-                        x=float(landmark.x),
-                        y=float(landmark.y),
-                        z=float(landmark.z),
-                        pixel_x=pixel_x,
-                        pixel_y=pixel_y,
-                    )
-                )
+                {
+                    "hand_index": hand_index,
+                    "landmark_id": landmark_id,
+                    "x": float(landmark.x),
+                    "y": float(landmark.y),
+                    "z": float(landmark.z),
+                    "pixel_x": min(max(int(landmark.x * frame_width), 0), max_x),
+                    "pixel_y": min(max(int(landmark.y * frame_height), 0), max_y),
+                }
             )
         return points
 

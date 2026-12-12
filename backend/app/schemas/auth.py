@@ -6,9 +6,8 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=8)
 
 
-class AdminLoginRequest(BaseModel):
-    email: str = Field(min_length=3)
-    password: str = Field(min_length=8)
+class AdminLoginRequest(LoginRequest):
+    pass
 
 
 class TokenResponse(BaseModel):

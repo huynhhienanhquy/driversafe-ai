@@ -5,7 +5,7 @@ import { LocateFixed, Power, Video } from 'lucide-react';
 import { SOSButton } from './SOSButton';
 import { cx, toneChip, toneDot, type UiTone } from './ui';
 
-export interface CameraAction {
+interface CameraAction {
   id: string;
   label: string;
   onClick: () => void;
@@ -13,7 +13,7 @@ export interface CameraAction {
   icon?: LucideIcon;
 }
 
-export interface CameraStatus {
+interface CameraStatus {
   label: string;
   value: string;
   tone: UiTone;
@@ -27,7 +27,6 @@ interface CameraPanelProps {
   statuses: CameraStatus[];
   actions: CameraAction[];
   overlay?: ReactNode;
-  mirroredOverlay?: ReactNode;
   footer?: ReactNode;
   onSos: () => void;
   sosLoading?: boolean;
@@ -43,7 +42,6 @@ export function CameraPanel({
   statuses,
   actions,
   overlay,
-  mirroredOverlay,
   footer,
   onSos,
   sosLoading = false,
@@ -76,7 +74,6 @@ export function CameraPanel({
               <video ref={videoRef} autoPlay playsInline muted className="h-full w-full object-cover" />
               <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-slate-950/40 to-transparent" />
               <div className="pointer-events-none absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-slate-950/50 to-transparent" />
-              {mirroredOverlay}
             </div>
             <canvas ref={canvasRef} className="hidden" />
             {overlay}

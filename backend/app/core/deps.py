@@ -48,9 +48,3 @@ def get_current_admin(db: DbSession, payload: TokenClaims) -> Admin:
     if int(payload.get('sv', 0)) != admin.session_version:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail='Phiên quản trị đã hết hiệu lực do tài khoản đăng nhập ở thiết bị khác')
     return admin
-
-
-def require_super_admin(admin: Annotated[Admin, Depends(get_current_admin)]) -> Admin:
-    if admin.role != 'super_admin':
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail='Yêu cầu quyền super admin')
-    return admin

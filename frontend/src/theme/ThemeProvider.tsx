@@ -1,11 +1,9 @@
-import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo, useState } from 'react';
+import { createContext, type ReactNode, useContext, useLayoutEffect, useState } from 'react';
 
-export type ThemeMode = 'light' | 'night';
+type ThemeMode = 'light' | 'night';
 
 interface ThemeContextValue {
-  theme: ThemeMode;
   isNight: boolean;
-  setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
 }
 
@@ -29,7 +27,7 @@ function resolveInitialTheme(): ThemeMode {
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [theme, setTheme] = useState<ThemeMode>(() => resolveInitialTheme());
+  const [theme, setTheme] = useState(resolveInitialTheme);
 
   useLayoutEffect(() => {
     const root = document.documentElement;
@@ -44,15 +42,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     }
   }, [theme]);
 
-  const value = useMemo<ThemeContextValue>(
-    () => ({
-      theme,
-      isNight: theme === 'night',
-      setTheme,
-      toggleTheme: () => setTheme((current) => (current === 'night' ? 'light' : 'night')),
-    }),
-    [theme],
-  );
+  const value: ThemeContextValue = {
+    isNight: theme === 'night',
+    toggleTheme: () => setTheme((current) => current === 'night' ? 'light' : 'night'),
+  };
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }

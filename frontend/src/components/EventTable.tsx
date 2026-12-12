@@ -1,15 +1,12 @@
 import { type Key, type ReactNode, useId } from 'react';
 import { ChevronRight } from 'lucide-react';
 
-import { cx } from './ui';
 import { getApiErrorMessage } from '../utils/apiError';
 
 export interface EventTableColumn<Row> {
   key: string;
   header: string;
   render: (row: Row) => ReactNode;
-  className?: string;
-  headerClassName?: string;
 }
 
 interface EventTableProps<Row> {
@@ -17,22 +14,18 @@ interface EventTableProps<Row> {
   subtitle?: string;
   rows: Row[];
   columns: EventTableColumn<Row>[];
-  rowKey: (row: Row) => Key;
   emptyText?: string;
-  toolbar?: ReactNode;
   renderAction?: (row: Row) => ReactNode;
   caption?: ReactNode;
   query?: { isPending: boolean; isError: boolean; error: unknown; refetch: () => unknown };
 }
 
-export function EventTable<Row>({
+export function EventTable<Row extends { id: Key }>({
   title,
   subtitle,
   rows,
   columns,
-  rowKey,
   emptyText = 'Chưa có dữ liệu.',
-  toolbar,
   renderAction,
   caption,
   query,
@@ -46,7 +39,6 @@ export function EventTable<Row>({
           {subtitle ? <p className="mt-1 text-sm text-slate-500">{subtitle}</p> : null}
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          {toolbar}
           {!query?.isPending && (!query?.isError || rows.length > 0) && (
             <span className="rounded-full bg-slate-900/5 px-3 py-1 text-sm text-slate-500 ring-1 ring-slate-900/5">{rows.length} bản ghi</span>
           )}
@@ -69,7 +61,7 @@ export function EventTable<Row>({
             <thead className="bg-slate-900/[0.03] text-xs uppercase tracking-[0.18em] text-slate-500">
               <tr>
                 {columns.map((column) => (
-                  <th key={column.key} scope="col" className={cx('px-5 py-4 font-medium', column.headerClassName)}>
+                  <th key={column.key} scope="col" className="px-5 py-4 font-medium">
                     {column.header}
                   </th>
                 ))}
@@ -78,9 +70,9 @@ export function EventTable<Row>({
             </thead>
             <tbody className="divide-y divide-slate-200/70 bg-white/30">
               {rows.map((row) => (
-                <tr key={rowKey(row)} className="align-top transition-colors hover:bg-white/75">
+                <tr key={row.id} className="align-top transition-colors hover:bg-white/75">
                   {columns.map((column) => (
-                    <td key={column.key} className={cx('max-w-[30rem] px-5 py-4 text-sm text-slate-700 [overflow-wrap:anywhere]', column.className)}>
+                    <td key={column.key} className="max-w-[30rem] px-5 py-4 text-sm text-slate-700 [overflow-wrap:anywhere]">
                       {column.render(row)}
                     </td>
                   ))}

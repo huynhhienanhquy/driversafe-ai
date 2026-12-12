@@ -8,47 +8,17 @@ import {
   UsersRound,
 } from 'lucide-react';
 
-import { apiClient } from '../../api/client';
+import { adminAuditLogs, adminDrowsinessEvents, adminSosEvents, adminSummary } from '../../api/queries';
 import { AlertBanner } from '../../components/AlertBanner';
 import { EventTable, type EventTableColumn } from '../../components/EventTable';
+import { StatusBadge } from '../../components/StatusBadge';
 import { MiniTrendChart } from '../../components/MiniTrendChart';
 import { StatCard } from '../../components/StatCard';
 import { StatusDonutChart } from '../../components/StatusDonutChart';
-import { cx, toneChip, type UiTone } from '../../components/ui';
+import type { UiTone } from '../../components/ui';
 import { getApiErrorMessage } from '../../utils/apiError';
 import { calendarDate, formatEventTime } from '../../utils/eventDate';
 import { toneForSosStatus, translateSosStatus } from '../../utils/events';
-
-interface Summary {
-  total_users: number;
-  total_admins: number;
-  total_drowsiness_events: number;
-  total_sos_events: number;
-  email_success_rate: number;
-  system_error_count: number;
-}
-
-interface SosLog {
-  id: number;
-  event_time: string;
-  status: string;
-  trigger_type: string;
-  address?: string | null;
-}
-
-interface AuditLog {
-  id: number;
-  created_at: string;
-  action: string;
-  entity_type: string;
-  entity_id: string | number;
-}
-
-interface DrowsinessLog {
-  id: number;
-  event_time: string;
-  drowsiness_level: number;
-}
 
 interface TableRow {
   id: number;
@@ -61,7 +31,7 @@ interface TableRow {
 
 const emptyRows: never[] = [];
 
-function buildTrendValues(drowsinessLogs: DrowsinessLog[]) {
+function buildTrendValues(drowsinessLogs: { event_time: string }[]) {
   const now = new Date();
   const keys = Array.from({ length: 7 }, (_, index) => {
     const date = new Date(now);
@@ -82,26 +52,38 @@ function buildTrendValues(drowsinessLogs: DrowsinessLog[]) {
   };
 }
 
+function overviewColumns(primaryHeader: string, statusHeader: string, uppercase = false): EventTableColumn<TableRow>[] {
+  return [
+    { key: 'time', header: 'Thời gian', render: (row) => row.time },
+    {
+      key: 'primary',
+      header: primaryHeader,
+      render: (row) => (
+        <div>
+          <div className={uppercase ? 'font-semibold uppercase text-ink' : 'font-semibold text-ink'}>{row.primary}</div>
+          <div className="mt-1 text-xs text-slate-500">{row.secondary}</div>
+        </div>
+      ),
+    },
+    {
+      key: 'status',
+      header: statusHeader,
+      render: (row) => <StatusBadge tone={row.tone}>{row.status}</StatusBadge>,
+    },
+  ];
+}
+
+const sosColumns = overviewColumns('Sự kiện', 'Trạng thái');
+const auditColumns = overviewColumns('Thao tác', 'Loại log', true);
+
 export function AdminDashboardPage() {
-  const summaryQuery = useQuery({
-    queryKey: ['admin-summary'],
-    queryFn: async ({ signal }) => (await apiClient.get<Summary>('/admin/dashboard/summary', { signal })).data,
-  });
+  const summaryQuery = useQuery(adminSummary);
 
-  const sosQuery = useQuery({
-    queryKey: ['admin-sos-events'],
-    queryFn: async ({ signal }) => (await apiClient.get<SosLog[]>('/admin/sos-events', { signal })).data,
-  });
+  const sosQuery = useQuery(adminSosEvents);
 
-  const auditQuery = useQuery({
-    queryKey: ['admin-audit-logs'],
-    queryFn: async ({ signal }) => (await apiClient.get<AuditLog[]>('/admin/audit-logs', { signal })).data,
-  });
+  const auditQuery = useQuery(adminAuditLogs);
 
-  const drowsinessQuery = useQuery({
-    queryKey: ['admin-drowsiness-events'],
-    queryFn: async ({ signal }) => (await apiClient.get<DrowsinessLog[]>('/admin/drowsiness-events', { signal })).data,
-  });
+  const drowsinessQuery = useQuery(adminDrowsinessEvents);
 
   const summary = summaryQuery.data;
   const sosRows = sosQuery.data ?? emptyRows;
@@ -133,52 +115,6 @@ export function AdminDashboardPage() {
       })),
     [auditRows],
   );
-
-  const sosColumns: Array<EventTableColumn<TableRow>> = [
-    { key: 'time', header: 'Thời gian', render: (row) => row.time },
-    {
-      key: 'primary',
-      header: 'Sự kiện',
-      render: (row) => (
-        <div>
-          <div className="font-semibold text-ink">{row.primary}</div>
-          <div className="mt-1 text-xs text-slate-500">{row.secondary}</div>
-        </div>
-      ),
-    },
-    {
-      key: 'status',
-      header: 'Trạng thái',
-      render: (row) => (
-        <span className={cx('inline-flex rounded-full px-3 py-1 text-xs font-semibold ring-1', toneChip[row.tone])}>
-          {row.status}
-        </span>
-      ),
-    },
-  ];
-
-  const auditColumns: Array<EventTableColumn<TableRow>> = [
-    { key: 'time', header: 'Thời gian', render: (row) => row.time },
-    {
-      key: 'primary',
-      header: 'Thao tác',
-      render: (row) => (
-        <div>
-          <div className="font-semibold uppercase text-ink">{row.primary}</div>
-          <div className="mt-1 text-xs text-slate-500">{row.secondary}</div>
-        </div>
-      ),
-    },
-    {
-      key: 'status',
-      header: 'Loại log',
-      render: (row) => (
-        <span className={cx('inline-flex rounded-full px-3 py-1 text-xs font-semibold ring-1', toneChip[row.tone])}>
-          {row.status}
-        </span>
-      ),
-    },
-  ];
 
   const alertTrend = buildTrendValues(drowsinessRows);
   const sosStatusSegments = useMemo(() => {
@@ -271,7 +207,6 @@ export function AdminDashboardPage() {
           rows={sosTableRows}
           query={sosQuery}
           columns={sosColumns}
-          rowKey={(row) => row.id}
         />
         <EventTable
           title="Nhật ký kiểm tra"
@@ -279,7 +214,6 @@ export function AdminDashboardPage() {
           rows={auditTableRows}
           query={auditQuery}
           columns={auditColumns}
-          rowKey={(row) => row.id}
         />
       </div>
 

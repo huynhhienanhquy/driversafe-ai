@@ -15,54 +15,21 @@ import {
 } from 'lucide-react';
 
 import { apiClient } from '../../api/client';
+import { drowsinessEvents, emailHistory, sosHistory, userSettings, type SosEvent, type UserSettings } from '../../api/queries';
 import { useAuthStore } from '../../store/auth';
 import { useAsyncAction } from '../../utils/useAsyncAction';
 import { useDashboardCamera } from './useDashboardCamera';
+import { useDashboardLocation } from './useDashboardLocation';
 import { AlertBanner } from '../../components/AlertBanner';
 import { CameraPanel } from '../../components/CameraPanel';
 import { EventTable, type EventTableColumn } from '../../components/EventTable';
+import { StatusBadge } from '../../components/StatusBadge';
 import { MetricBar } from '../../components/MetricBar';
 import { StatCard } from '../../components/StatCard';
 import { cx, toneChip, type UiTone } from '../../components/ui';
 import { getApiErrorMessage } from '../../utils/apiError';
 import { calendarDate, formatEventTime } from '../../utils/eventDate';
 import { parseEventMetadata, toneForSosStatus, translateSosStatus } from '../../utils/events';
-
-interface DrowsinessEvent {
-  id: number;
-  event_time: string;
-  drowsiness_level: number;
-  alert_triggered: boolean;
-  meta_json?: string | null;
-}
-
-interface SosEvent {
-  id: number;
-  event_time: string;
-  status: string;
-  trigger_type: string;
-  address?: string | null;
-}
-
-interface UserSettings {
-  ear_threshold: number;
-  mar_threshold: number;
-  head_pose_threshold: number;
-  eye_closed_frames_threshold: number;
-  yawn_frames_threshold: number;
-  head_nod_frames_threshold: number;
-  sos_hold_seconds: number;
-  sound_enabled: boolean;
-  auto_send_enabled: boolean;
-  profile_auto_send_enabled: boolean;
-  email_retry_limit: number;
-}
-
-interface LocationResult {
-  latitude: number | null;
-  longitude: number | null;
-  address: string;
-}
 
 interface TableRow {
   id: number;
@@ -233,34 +200,21 @@ export function DashboardPage() {
   const queryClient = useQueryClient();
   const camera = useDashboardCamera();
   const { videoRef, canvasRef, cameraReady, cameraError, aiState, aiError, isStartingCamera } = camera;
-  const locationRequest = useRef<Promise<LocationResult> | null>(null);
-  const lastLocation = useRef<{ value: LocationResult; receivedAt: number } | null>(null);
+  const { locationLabel, isLocating, requestLocation, getRecentLocation } = useDashboardLocation();
   const soundAction = useAsyncAction();
   const alertFallbackRef = useRef<number | undefined>(undefined);
   const alertPlaybackId = useRef(0);
-  const [locationLabel, setLocationLabel] = useState('Chưa lấy vị trí');
   const [sosMessage, setSosMessage] = useState<{ level: UiTone; text: string } | null>(null);
   const [isSendingSos, setIsSendingSos] = useState(false);
-  const [isLocating, setIsLocating] = useState(false);
   const [soundNotice, setSoundNotice] = useState<{ level: UiTone; message: string } | null>(null);
   const [sequenceSeconds, setSequenceSeconds] = useState<number | null>(null);
   const [sosSequence, setSosSequence] = useState<SosSequenceUiState>(initialSosSequenceState);
 
-  const drowsinessQuery = useQuery({
-    queryKey: ['drowsiness-events'],
-    refetchInterval: cameraReady ? 15_000 : false,
-    queryFn: async ({ signal }) => (await apiClient.get<DrowsinessEvent[]>('/drowsiness/events', { signal })).data,
-  });
+  const drowsinessQuery = useQuery({ ...drowsinessEvents, refetchInterval: cameraReady ? 15_000 : false });
 
-  const sosHistoryQuery = useQuery({
-    queryKey: ['sos-history'],
-    queryFn: async ({ signal }) => (await apiClient.get<SosEvent[]>('/sos/history', { signal })).data,
-  });
+  const sosHistoryQuery = useQuery(sosHistory);
 
-  const settingsQuery = useQuery({
-    queryKey: ['my-settings'],
-    queryFn: async ({ signal }) => (await apiClient.get<UserSettings>('/profile/settings', { signal })).data,
-  });
+  const settingsQuery = useQuery(userSettings);
 
   const settings = settingsQuery.data;
   const soundEnabled = settings?.sound_enabled ?? false;
@@ -303,17 +257,12 @@ export function DashboardPage() {
   function resetSosSequence(
     message = initialSosSequenceState.message,
     tone: UiTone = 'info',
-    options?: {
-      holdLockLabel?: SosGestureLabel;
-      cooldownMs?: number;
-    },
   ) {
     applySosSequenceState({
       ...initialSosSequenceState,
       message,
       tone,
-      holdLockLabel: options?.holdLockLabel ?? null,
-      cooldownUntil: Date.now() + (options?.cooldownMs ?? 0),
+      cooldownUntil: Date.now(),
     });
   }
 
@@ -334,11 +283,8 @@ export function DashboardPage() {
     };
   }, []);
 
-  const initializeLocation = useEffectEvent(requestLocation);
   useEffect(() => {
-    const startTimer = window.setTimeout(() => void initializeLocation(), 0);
     return () => {
-      window.clearTimeout(startTimer);
       alertPlaybackId.current += 1;
       window.clearTimeout(alertFallbackRef.current);
       window.speechSynthesis?.cancel();
@@ -706,125 +652,13 @@ export function DashboardPage() {
     }
   }
 
-  function fallbackCoordinateLabel(latitude: number, longitude: number) {
-    return `Vĩ độ ${latitude.toFixed(5)}, Kinh độ ${longitude.toFixed(5)}`;
-  }
-
-  function formatAddressFromParts(parts: Record<string, string | undefined>) {
-    const ordered = [
-      parts.road,
-      parts.pedestrian,
-      parts.cycleway,
-      parts.footway,
-      parts.residential,
-      parts.neighbourhood,
-      parts.suburb,
-      parts.quarter,
-      parts.city_district,
-      parts.district,
-      parts.city,
-      parts.town,
-      parts.state,
-    ].filter(Boolean) as string[];
-
-    return [...new Set(ordered)].join(', ');
-  }
-
-  async function reverseGeocode(latitude: number, longitude: number) {
-    const fallback = fallbackCoordinateLabel(latitude, longitude);
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 2_000);
-
-    try {
-      const response = await fetch(
-        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${latitude}&lon=${longitude}&accept-language=vi`,
-        {
-          signal: controller.signal,
-          headers: {
-            Accept: 'application/json',
-          },
-        },
-      );
-
-      if (!response.ok) {
-        return fallback;
-      }
-
-      const data = (await response.json()) as {
-        address?: Record<string, string | undefined>;
-        display_name?: string;
-      };
-      const formatted = formatAddressFromParts(data.address ?? {});
-      if (formatted) {
-        return formatted;
-      }
-
-      if (typeof data.display_name === 'string' && data.display_name.trim()) {
-        return data.display_name;
-      }
-
-      return fallback;
-    } catch {
-      return fallback;
-    } finally {
-      window.clearTimeout(timeout);
-    }
-  }
-
-  async function locate(): Promise<LocationResult> {
-    if (import.meta.env.VITE_DEMO_MODE === 'true') {
-      return { latitude: 16.0544, longitude: 108.2022, address: 'Đà Nẵng (vị trí demo)' };
-    }
-    const position = await new Promise<GeolocationPosition | null>((resolve) => {
-      if (!navigator.geolocation) return resolve(null);
-      const timeout = window.setTimeout(() => resolve(null), 7_000);
-      function finish(value: GeolocationPosition | null) {
-        window.clearTimeout(timeout);
-        resolve(value);
-      }
-
-      navigator.geolocation.getCurrentPosition(
-        finish,
-        () => finish(null),
-        { enableHighAccuracy: true, timeout: 7_000 },
-      );
-    });
-    if (!position) {
-      return {
-        latitude: null,
-        longitude: null,
-        address: 'Không lấy được vị trí, hệ thống sẽ dùng thông tin dự phòng',
-      };
-    }
-    const { latitude, longitude } = position.coords;
-    return { latitude, longitude, address: await reverseGeocode(latitude, longitude) };
-  }
-
-  function requestLocation() {
-    if (locationRequest.current) return locationRequest.current;
-    setIsLocating(true);
-    setLocationLabel('Đang tra cứu vị trí…');
-    const request = locate().catch((): LocationResult => ({
-      latitude: null, longitude: null, address: 'Không lấy được vị trí',
-    })).then((location) => {
-      lastLocation.current = { value: location, receivedAt: Date.now() };
-      setLocationLabel(location.address);
-      return location;
-    }).finally(() => {
-      locationRequest.current = null;
-      setIsLocating(false);
-    });
-    locationRequest.current = request;
-    return request;
-  }
-
   function toggleSound() {
     if (!settings) return;
     void soundAction.run(async () => {
       try {
         const { data } = await apiClient.put<UserSettings>('/profile/settings', { sound_enabled: !soundEnabled });
-        await queryClient.cancelQueries({ queryKey: ['my-settings'] });
-        queryClient.setQueryData(['my-settings'], data);
+        await queryClient.cancelQueries({ queryKey: userSettings.queryKey });
+        queryClient.setQueryData(userSettings.queryKey, data);
         if (!data.sound_enabled) {
           alertPlaybackId.current += 1;
           window.clearTimeout(alertFallbackRef.current);
@@ -859,10 +693,7 @@ export function DashboardPage() {
       } catch {
         // The camera can disconnect during capture. Evidence is optional.
       }
-      const cached = lastLocation.current;
-      const location = cached && cached.value.latitude !== null && Date.now() - cached.receivedAt <= 15_000
-        ? cached.value
-        : await requestLocation();
+      const location = getRecentLocation() ?? await requestLocation();
       if (useAuthStore.getState().token !== token) return;
       const triggerType = options.triggerType ?? 'button';
       const trigger = await apiClient.post<SosEvent>('/sos/trigger', {
@@ -898,8 +729,8 @@ export function DashboardPage() {
           : getApiErrorMessage(error, 'Không thể xác minh việc gửi SOS. Hãy kiểm tra lịch sử trước khi gửi lại.'),
       });
     } finally {
-      void queryClient.invalidateQueries({ queryKey: ['sos-history'] });
-      void queryClient.invalidateQueries({ queryKey: ['history-email'] });
+      void queryClient.invalidateQueries({ queryKey: sosHistory.queryKey });
+      void queryClient.invalidateQueries({ queryKey: emailHistory.queryKey });
       isSendingSosRef.current = false;
       setIsSendingSos(false);
     }
@@ -964,14 +795,9 @@ export function DashboardPage() {
       key: 'severity',
       header: 'Mức độ',
       render: (row) => (
-        <span
-          className={cx(
-            'inline-flex rounded-full px-3 py-1 text-xs font-semibold ring-1',
-            toneChip[row.severityTone],
-          )}
-        >
+        <StatusBadge tone={row.severityTone}>
           {row.severity}
-        </span>
+        </StatusBadge>
       ),
     },
     {
@@ -1001,14 +827,9 @@ export function DashboardPage() {
       key: 'severity',
       header: 'Mức độ',
       render: (row) => (
-        <span
-          className={cx(
-            'inline-flex rounded-full px-3 py-1 text-xs font-semibold ring-1',
-            toneChip[row.severityTone],
-          )}
-        >
+        <StatusBadge tone={row.severityTone}>
           {row.severity}
-        </span>
+        </StatusBadge>
       ),
     },
     {
@@ -1493,7 +1314,6 @@ export function DashboardPage() {
           rows={drowsinessRows}
           query={drowsinessQuery}
           columns={drowsinessColumns}
-          rowKey={(row) => row.id}
           caption="Bảng rút gọn ưu tiên các sự kiện mới nhất để tài xế kiểm tra nhanh."
         />
         <EventTable
@@ -1502,7 +1322,6 @@ export function DashboardPage() {
           rows={sosRows}
           query={sosHistoryQuery}
           columns={sosColumns}
-          rowKey={(row) => row.id}
           caption="Khi backend hoạt động, lịch sử này sẽ đồng bộ theo trạng thái gửi thực tế."
         />
 

@@ -1,5 +1,15 @@
 import type { UiTone } from '../components/ui';
 
+export function toneForEmailStatus(status: string): UiTone {
+  switch (status) {
+    case 'sent':
+    case 'captured': return 'success';
+    case 'failed': return 'danger';
+    case 'pending': return 'warning';
+    default: return 'info';
+  }
+}
+
 export function parseEventMetadata(meta: string | null | undefined): Record<string, unknown> | null {
   if (!meta) return null;
   try {

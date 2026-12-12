@@ -15,11 +15,14 @@ import {
 } from 'lucide-react';
 
 import { apiClient } from '../../api/client';
+import { adminAuditLogs, adminDrowsinessEvents, adminEmailLogs, adminSettings, adminSosEvents, adminSummary, apiQuery, type AiSettings, type EmailLog } from '../../api/queries';
 import { AlertBanner } from '../../components/AlertBanner';
 import { EventTable, type EventTableColumn } from '../../components/EventTable';
-import { cx, toneChip, type UiTone } from '../../components/ui';
+import { StatusBadge } from '../../components/StatusBadge';
+import { cx, type UiTone } from '../../components/ui';
 import { getApiErrorMessage } from '../../utils/apiError';
 import { formatEventTime } from '../../utils/eventDate';
+import { toneForEmailStatus } from '../../utils/events';
 import { useAsyncAction } from '../../utils/useAsyncAction';
 import { validPhone } from '../../utils/userValidation';
 
@@ -83,53 +86,6 @@ interface AgencyDraft {
   is_active: boolean;
 }
 
-interface SettingsRecord {
-  ear_threshold: number;
-  mar_threshold: number;
-  head_pose_threshold: number;
-  eye_closed_frames_threshold: number;
-  yawn_frames_threshold: number;
-  head_nod_frames_threshold: number;
-  sos_hold_seconds: number;
-  sound_enabled: boolean;
-  auto_send_enabled: boolean;
-  email_retry_limit: number;
-}
-
-interface EmailLogRecord {
-  id: number;
-  recipient_email: string;
-  subject: string;
-  status: string;
-  created_at: string;
-  sent_at?: string | null;
-  retry_count: number;
-  error_message?: string | null;
-  body_preview?: string;
-}
-
-interface DrowsinessLogRecord {
-  id: number;
-  event_time: string;
-  drowsiness_level: number;
-}
-
-interface SosLogRecord {
-  id: number;
-  event_time: string;
-  status: string;
-  trigger_type: string;
-  address?: string | null;
-}
-
-interface AuditLogRecord {
-  id: number;
-  created_at: string;
-  action: string;
-  entity_type: string;
-  entity_id: string | number;
-}
-
 interface SystemLogRecord {
   id: number;
   service_name: string;
@@ -138,6 +94,9 @@ interface SystemLogRecord {
   created_at?: string;
 }
 
+const usersOptions = apiQuery<AdminUser[]>('/admin/users');
+const agenciesOptions = apiQuery<AgencyRecord[]>('/admin/agencies');
+const systemLogsOptions = apiQuery<SystemLogRecord[]>('/admin/system-logs');
 const emptyRows: never[] = [];
 
 const emptyAgencyForm: AgencyDraft = {
@@ -154,7 +113,7 @@ const emptyAgencyForm: AgencyDraft = {
 
 const sliderFields: Array<{
   key: keyof Pick<
-    SettingsRecord,
+    AiSettings,
     | 'ear_threshold'
     | 'mar_threshold'
     | 'head_pose_threshold'
@@ -238,20 +197,6 @@ const sliderFields: Array<{
 
 function statusToneFromBool(isActive: boolean): UiTone {
   return isActive ? 'success' : 'danger';
-}
-
-function toneForEmailStatus(status: string): UiTone {
-  switch (status) {
-    case 'sent':
-    case 'captured':
-      return 'success';
-    case 'failed':
-      return 'danger';
-    case 'pending':
-      return 'warning';
-    default:
-      return 'info';
-  }
 }
 
 function displayDeliveryStatus(status: string) {
@@ -367,48 +312,16 @@ export function AdminManagementPage() {
   const [agencyForm, setAgencyForm] = useState<AgencyDraft>(emptyAgencyForm);
   const [userDrafts, setUserDrafts] = useState<Record<number, UserDraft>>({});
   const [agencyDrafts, setAgencyDrafts] = useState<Record<number, AgencyDraft>>({});
-  const [settingsEdits, setSettingsDraft] = useState<SettingsRecord | null>(null);
+  const [settingsEdits, setSettingsDraft] = useState<AiSettings | null>(null);
 
-  const usersQuery = useQuery({
-    queryKey: ['admin-users'],
-    queryFn: async ({ signal }) => (await apiClient.get<AdminUser[]>('/admin/users', { signal })).data,
-    enabled: activeTab === 'users',
-  });
-  const agenciesQuery = useQuery({
-    queryKey: ['admin-agencies'],
-    queryFn: async ({ signal }) => (await apiClient.get<AgencyRecord[]>('/admin/agencies', { signal })).data,
-    enabled: activeTab === 'agencies',
-  });
-  const settingsQuery = useQuery({
-    queryKey: ['admin-settings'],
-    queryFn: async ({ signal }) => (await apiClient.get<SettingsRecord>('/admin/settings', { signal })).data,
-    enabled: activeTab === 'settings',
-  });
-  const emailLogsQuery = useQuery({
-    queryKey: ['admin-email-logs'],
-    queryFn: async ({ signal }) => (await apiClient.get<EmailLogRecord[]>('/admin/email-logs', { signal })).data,
-    enabled: activeTab === 'emails',
-  });
-  const drowsinessLogsQuery = useQuery({
-    queryKey: ['admin-drowsiness-events'],
-    queryFn: async ({ signal }) => (await apiClient.get<DrowsinessLogRecord[]>('/admin/drowsiness-events', { signal })).data,
-    enabled: activeTab === 'logs',
-  });
-  const sosLogsQuery = useQuery({
-    queryKey: ['admin-sos-events'],
-    queryFn: async ({ signal }) => (await apiClient.get<SosLogRecord[]>('/admin/sos-events', { signal })).data,
-    enabled: activeTab === 'logs',
-  });
-  const auditLogsQuery = useQuery({
-    queryKey: ['admin-audit-logs'],
-    queryFn: async ({ signal }) => (await apiClient.get<AuditLogRecord[]>('/admin/audit-logs', { signal })).data,
-    enabled: activeTab === 'logs',
-  });
-  const systemLogsQuery = useQuery({
-    queryKey: ['admin-system-logs'],
-    queryFn: async ({ signal }) => (await apiClient.get<SystemLogRecord[]>('/admin/system-logs', { signal })).data,
-    enabled: activeTab === 'logs',
-  });
+  const usersQuery = useQuery({ ...usersOptions, enabled: activeTab === 'users' });
+  const agenciesQuery = useQuery({ ...agenciesOptions, enabled: activeTab === 'agencies' });
+  const settingsQuery = useQuery({ ...adminSettings, enabled: activeTab === 'settings' });
+  const emailLogsQuery = useQuery({ ...adminEmailLogs, enabled: activeTab === 'emails' });
+  const drowsinessLogsQuery = useQuery({ ...adminDrowsinessEvents, enabled: activeTab === 'logs' });
+  const sosLogsQuery = useQuery({ ...adminSosEvents, enabled: activeTab === 'logs' });
+  const auditLogsQuery = useQuery({ ...adminAuditLogs, enabled: activeTab === 'logs' });
+  const systemLogsQuery = useQuery({ ...systemLogsOptions, enabled: activeTab === 'logs' });
 
   const users = usersQuery.data ?? emptyRows;
   const agencies = agenciesQuery.data ?? emptyRows;
@@ -466,7 +379,7 @@ export function AdminManagementPage() {
       setMessage(null);
       try {
         await run();
-        void queryClient.invalidateQueries({ queryKey: ['admin-audit-logs'] });
+        void queryClient.invalidateQueries({ queryKey: adminAuditLogs.queryKey });
       } catch (error: unknown) {
         setError(error, error instanceof Error && error.name === 'Error' ? error.message : fallback);
       }
@@ -484,8 +397,8 @@ export function AdminManagementPage() {
         throw new Error('Vui lòng nhập họ tên, người liên hệ khẩn cấp và số điện thoại hợp lệ.');
       }
       const { data } = await apiClient.put<AdminUser>(`/admin/users/${userId}`, { ...userDraft, full_name, emergency_contact_name });
-      await queryClient.cancelQueries({ queryKey: ['admin-users'] });
-      queryClient.setQueryData<AdminUser[]>(['admin-users'], (rows) => rows?.map((row) => row.id === userId ? data : row));
+      await queryClient.cancelQueries({ queryKey: usersOptions.queryKey });
+      queryClient.setQueryData(usersOptions.queryKey, (rows) => rows?.map((row) => row.id === userId ? data : row));
       setUserDrafts((drafts) => {
         const next = { ...drafts };
         delete next[userId];
@@ -499,11 +412,11 @@ export function AdminManagementPage() {
     const is_active = !user.is_active;
     mutate(async () => {
       await apiClient.patch(`/admin/users/${user.id}/status`, undefined, { params: { is_active } });
-      await queryClient.cancelQueries({ queryKey: ['admin-users'] });
-      queryClient.setQueryData<AdminUser[]>(['admin-users'], (rows) =>
+      await queryClient.cancelQueries({ queryKey: usersOptions.queryKey });
+      queryClient.setQueryData(usersOptions.queryKey, (rows) =>
         rows?.map((row) => row.id === user.id ? { ...row, is_active } : row));
       setUserDrafts((prev) => prev[user.id] ? { ...prev, [user.id]: { ...prev[user.id], is_active } } : prev);
-      void queryClient.invalidateQueries({ queryKey: ['admin-summary'] });
+      void queryClient.invalidateQueries({ queryKey: adminSummary.queryKey });
       setSuccess('Đã cập nhật trạng thái người dùng.');
     }, 'Không cập nhật được trạng thái người dùng.');
   }
@@ -511,7 +424,7 @@ export function AdminManagementPage() {
   function saveSettings() {
     if (!settingsDraft) return;
     mutate(async () => {
-      const payload: SettingsRecord = {
+      const payload: AiSettings = {
         ear_threshold: settingsDraft.ear_threshold,
         mar_threshold: settingsDraft.mar_threshold,
         head_pose_threshold: settingsDraft.head_pose_threshold,
@@ -530,9 +443,9 @@ export function AdminManagementPage() {
           throw new Error(`${field.label} phải nằm trong khoảng ${field.min}–${field.max}, bước ${field.step}.`);
         }
       }
-      const { data } = await apiClient.put<SettingsRecord>('/admin/settings', payload);
-      await queryClient.cancelQueries({ queryKey: ['admin-settings'] });
-      queryClient.setQueryData(['admin-settings'], data);
+      const { data } = await apiClient.put<AiSettings>('/admin/settings', payload);
+      await queryClient.cancelQueries({ queryKey: adminSettings.queryKey });
+      queryClient.setQueryData(adminSettings.queryKey, data);
       setSettingsDraft(null);
       setSuccess('Đã cập nhật cấu hình hệ thống.');
     }, 'Không lưu được cấu hình AI.');
@@ -545,7 +458,7 @@ export function AdminManagementPage() {
       if (!region_code) throw new Error('Vui lòng nhập mã khu vực.');
       await apiClient.post('/admin/agencies', { region_code, ...agencyFields(agencyForm), ...coordinates(agencyForm) });
       setAgencyForm(emptyAgencyForm);
-      await queryClient.invalidateQueries({ queryKey: ['admin-agencies'] });
+      await queryClient.invalidateQueries({ queryKey: agenciesOptions.queryKey });
       setSuccess('Đã tạo cơ quan tiếp nhận mới.');
     }, 'Không tạo được cơ quan tiếp nhận.');
   }
@@ -556,7 +469,7 @@ export function AdminManagementPage() {
     const agencyId = selectedAgency.id;
     mutate(async () => {
       await apiClient.put(`/admin/agencies/${agencyId}`, { ...agencyFields(agencyDraft), ...coordinates(agencyDraft, selectedAgency) });
-      await queryClient.invalidateQueries({ queryKey: ['admin-agencies'] });
+      await queryClient.invalidateQueries({ queryKey: agenciesOptions.queryKey });
       setAgencyDrafts((drafts) => {
         const next = { ...drafts };
         delete next[agencyId];
@@ -570,7 +483,7 @@ export function AdminManagementPage() {
     if (!window.confirm(`Xóa cơ quan “${agency.agency_name}”?`)) return;
     mutate(async () => {
       await apiClient.delete(`/admin/agencies/${agency.id}`);
-      await queryClient.invalidateQueries({ queryKey: ['admin-agencies'] });
+      await queryClient.invalidateQueries({ queryKey: agenciesOptions.queryKey });
       setSelectedAgencyId((current) => current === agency.id ? null : current);
       setSuccess('Đã xóa cơ quan tiếp nhận.');
     }, 'Không xóa được cơ quan tiếp nhận.');
@@ -578,8 +491,8 @@ export function AdminManagementPage() {
 
   function retryEmail(logId: number) {
     mutate(async () => {
-      const { data } = await apiClient.post<EmailLogRecord>(`/admin/email-logs/${logId}/retry`);
-      await queryClient.invalidateQueries({ queryKey: ['admin-email-logs'] });
+      const { data } = await apiClient.post<EmailLog>(`/admin/email-logs/${logId}/retry`);
+      await queryClient.invalidateQueries({ queryKey: adminEmailLogs.queryKey });
       setSelectedEmailId(data.id);
       if (data.status === 'failed') {
         setError(new Error(data.error_message ?? 'Gửi lại email thất bại.'), 'Gửi lại email thất bại.');
@@ -610,12 +523,12 @@ export function AdminManagementPage() {
       header: 'Quyền',
       render: (row) => (
         <div className="flex flex-wrap gap-2">
-          <span className={cx('inline-flex rounded-full px-3 py-1 text-xs font-semibold ring-1', toneChip[row.is_admin ? 'info' : 'neutral'])}>
+          <StatusBadge tone={row.is_admin ? 'info' : 'neutral'}>
             {row.is_admin ? 'Admin' : 'User'}
-          </span>
-          <span className={cx('inline-flex rounded-full px-3 py-1 text-xs font-semibold ring-1', toneChip[statusToneFromBool(row.is_active)])}>
+          </StatusBadge>
+          <StatusBadge tone={statusToneFromBool(row.is_active)}>
             {row.is_active ? 'Hoạt động' : 'Bị khóa'}
-          </span>
+          </StatusBadge>
         </div>
       ),
     },
@@ -638,18 +551,18 @@ export function AdminManagementPage() {
       header: 'Trạng thái',
       render: (row) => (
         <div className="flex flex-wrap gap-2">
-          <span className={cx('inline-flex rounded-full px-3 py-1 text-xs font-semibold ring-1', toneChip[row.is_default ? 'warning' : 'neutral'])}>
+          <StatusBadge tone={row.is_default ? 'warning' : 'neutral'}>
             {row.is_default ? 'Mặc định' : row.region_code}
-          </span>
-          <span className={cx('inline-flex rounded-full px-3 py-1 text-xs font-semibold ring-1', toneChip[statusToneFromBool(row.is_active)])}>
+          </StatusBadge>
+          <StatusBadge tone={statusToneFromBool(row.is_active)}>
             {row.is_active ? 'Đang hoạt động' : 'Tạm khóa'}
-          </span>
+          </StatusBadge>
         </div>
       ),
     },
   ];
 
-  const emailColumns: Array<EventTableColumn<EmailLogRecord>> = [
+  const emailColumns: Array<EventTableColumn<EmailLog>> = [
     {
       key: 'recipient',
       header: 'Người nhận',
@@ -671,9 +584,9 @@ export function AdminManagementPage() {
       key: 'status',
       header: 'Trạng thái',
       render: (row) => (
-        <span className={cx('inline-flex rounded-full px-3 py-1 text-xs font-semibold ring-1', toneChip[toneForEmailStatus(row.status)])}>
+        <StatusBadge tone={toneForEmailStatus(row.status)}>
           {displayDeliveryStatus(row.status)}
-        </span>
+        </StatusBadge>
       ),
     },
   ];
@@ -730,7 +643,6 @@ export function AdminManagementPage() {
             rows={users}
             query={usersQuery}
             columns={userColumns}
-            rowKey={(row) => row.id}
             renderAction={(row) => (
               <button
                 type="button"
@@ -954,7 +866,6 @@ export function AdminManagementPage() {
               rows={agencies}
             query={agenciesQuery}
               columns={agencyColumns}
-              rowKey={(row) => row.id}
               renderAction={(row) => (
                 <button
                   type="button"
@@ -1031,7 +942,6 @@ export function AdminManagementPage() {
             rows={emailLogs}
             query={emailLogsQuery}
             columns={emailColumns}
-            rowKey={(row) => row.id}
             renderAction={(row) => (
               <>
                 <button
@@ -1077,9 +987,9 @@ export function AdminManagementPage() {
                 <div className="rounded-[24px] border border-slate-200 bg-slate-50/70 p-4">
                   <div className="text-xs uppercase tracking-[0.22em] text-slate-500">Trạng thái</div>
                   <div className="mt-2">
-                    <span className={cx('inline-flex rounded-full px-3 py-1 text-xs font-semibold ring-1', toneChip[toneForEmailStatus(selectedEmail.status)])}>
+                    <StatusBadge tone={toneForEmailStatus(selectedEmail.status)}>
                       {displayDeliveryStatus(selectedEmail.status)}
-                    </span>
+                    </StatusBadge>
                   </div>
                 </div>
                 <div className="rounded-[24px] border border-slate-200 bg-slate-50/70 p-4">
@@ -1133,9 +1043,9 @@ export function AdminManagementPage() {
                         {formatEventTime(item.event_time)}
                       </div>
                     </div>
-                    <span className={cx('inline-flex rounded-full px-3 py-1 text-xs font-semibold ring-1', toneChip[tone])}>
+                    <StatusBadge tone={tone}>
                       Mức {item.drowsiness_level}
-                    </span>
+                    </StatusBadge>
                   </div>
                 </div>
               );
@@ -1154,9 +1064,9 @@ export function AdminManagementPage() {
                 </div>
                 <div className="mt-2 flex items-center justify-between gap-4">
                   <div className="text-sm text-slate-500">{item.address ?? 'Không có địa chỉ'}</div>
-                  <span className={cx('inline-flex rounded-full px-3 py-1 text-xs font-semibold ring-1', toneChip[toneForEmailStatus(item.status)])}>
+                  <StatusBadge tone={toneForEmailStatus(item.status)}>
                     {displayDeliveryStatus(item.status)}
-                  </span>
+                  </StatusBadge>
                 </div>
               </div>
             ))}
@@ -1197,9 +1107,9 @@ export function AdminManagementPage() {
                     <div className="font-semibold text-ink">{item.service_name}</div>
                     <div className="mt-1 text-sm text-slate-500">{item.message}</div>
                   </div>
-                  <span className={cx('inline-flex rounded-full px-3 py-1 text-xs font-semibold ring-1', toneChip[toneForSystemLevel(item.log_level)])}>
+                  <StatusBadge tone={toneForSystemLevel(item.log_level)}>
                     {item.log_level}
-                  </span>
+                  </StatusBadge>
                 </div>
               </div>
             ))}

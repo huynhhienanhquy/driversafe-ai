@@ -14,40 +14,43 @@ from backend.app.utils.mask import mask_cccd
 router = APIRouter()
 
 
-@router.get('', response_model=list[AdminUserOut])
-def list_users(db: Session = Depends(get_db), admin=Depends(get_current_admin)):
-    users = db.query(User).order_by(User.created_at.desc()).all()
-    return [
-        AdminUserOut(
-            id=user.id,
-            full_name=user.full_name,
-            email=user.email,
-            cccd_masked=mask_cccd(user.cccd),
-            phone=user.phone,
-            emergency_contact_name=user.emergency_contact_name,
-            emergency_contact_phone=user.emergency_contact_phone,
-            vehicle_info=user.vehicle_info,
-            is_admin=user.is_admin,
-            is_active=user.is_active,
-            created_at=user.created_at,
-        )
-        for user in users
-    ]
-
-
-@router.get('/{user_id}', response_model=UserOut)
-def get_user(user_id: int, db: Session = Depends(get_db), admin=Depends(get_current_admin)):
-    user = db.query(User).filter(User.id == user_id).first()
-    if not user:
+def _get_user(db: Session, user_id: int) -> User:
+    user = db.get(User, user_id)
+    if user is None:
         raise HTTPException(status_code=404, detail='Không tìm thấy người dùng')
     return user
 
 
+def _admin_user_out(user: User) -> AdminUserOut:
+    return AdminUserOut(
+        id=user.id,
+        full_name=user.full_name,
+        email=user.email,
+        cccd_masked=mask_cccd(user.cccd),
+        phone=user.phone,
+        emergency_contact_name=user.emergency_contact_name,
+        emergency_contact_phone=user.emergency_contact_phone,
+        vehicle_info=user.vehicle_info,
+        is_admin=user.is_admin,
+        is_active=user.is_active,
+        created_at=user.created_at,
+    )
+
+
+@router.get('', response_model=list[AdminUserOut])
+def list_users(db: Session = Depends(get_db), admin=Depends(get_current_admin)):
+    users = db.query(User).order_by(User.created_at.desc()).all()
+    return [_admin_user_out(user) for user in users]
+
+
+@router.get('/{user_id}', response_model=UserOut)
+def get_user(user_id: int, db: Session = Depends(get_db), admin=Depends(get_current_admin)):
+    return _get_user(db, user_id)
+
+
 @router.put('/{user_id}', response_model=AdminUserOut)
 def update_user(user_id: int, payload: AdminUserUpdate, request: Request, db: Session = Depends(get_db), admin=Depends(get_current_admin)):
-    user = db.query(User).filter(User.id == user_id).first()
-    if not user:
-        raise HTTPException(status_code=404, detail='Không tìm thấy người dùng')
+    user = _get_user(db, user_id)
 
     if payload.is_admin is True and not user.is_admin:
         existing = db.query(Admin).filter(Admin.email == user.email).first()
@@ -65,7 +68,8 @@ def update_user(user_id: int, payload: AdminUserUpdate, request: Request, db: Se
         'is_active': user.is_active,
     }
 
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    changes = payload.model_dump(exclude_unset=True)
+    for field, value in changes.items():
         setattr(user, field, value)
 
     sync_admin_record(db, user)
@@ -77,30 +81,16 @@ def update_user(user_id: int, payload: AdminUserUpdate, request: Request, db: Se
         'update',
         'user',
         str(user.id),
-        new_value=payload.model_dump(exclude_unset=True),
+        new_value=changes,
         old_value=old,
         ip_address=request.client.host if request.client else None,
     )
-    return AdminUserOut(
-        id=user.id,
-        full_name=user.full_name,
-        email=user.email,
-        cccd_masked=mask_cccd(user.cccd),
-        phone=user.phone,
-        emergency_contact_name=user.emergency_contact_name,
-        emergency_contact_phone=user.emergency_contact_phone,
-        vehicle_info=user.vehicle_info,
-        is_admin=user.is_admin,
-        is_active=user.is_active,
-        created_at=user.created_at,
-    )
+    return _admin_user_out(user)
 
 
 @router.patch('/{user_id}/status', response_model=MessageResponse)
 def update_status(user_id: int, is_active: bool, request: Request, db: Session = Depends(get_db), admin=Depends(get_current_admin)):
-    user = db.query(User).filter(User.id == user_id).first()
-    if not user:
-        raise HTTPException(status_code=404, detail='Không tìm thấy người dùng')
+    user = _get_user(db, user_id)
     old = {'is_active': user.is_active}
     user.is_active = is_active
     sync_admin_record(db, user)

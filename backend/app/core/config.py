@@ -1,6 +1,5 @@
 from functools import lru_cache
 from pathlib import Path
-import secrets
 
 from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -23,7 +22,6 @@ class Settings(BaseSettings):
     smtp_from: str = 'noreply@example.com'
     smtp_use_tls: bool = True
     email_outbox_path: str = ''
-    default_agency_email: str = 'default-agency@example.com'
     storage_path: str = 'storage'
     sos_model_path: str = 'bestSOS.pt'
     log_level: str = 'INFO'
@@ -50,11 +48,6 @@ class Settings(BaseSettings):
         if len(value) < 32:
             raise ValueError('SECRET_KEY quá ngắn. Hãy dùng chuỗi ngẫu nhiên dài tối thiểu 32 ký tự')
         return value
-
-    @staticmethod
-    def generate_secret_key() -> str:
-        return secrets.token_urlsafe(48)
-
 
 @lru_cache
 def get_settings() -> Settings:

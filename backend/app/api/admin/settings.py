@@ -18,7 +18,7 @@ def get_settings(db: Session = Depends(get_db), admin=Depends(get_current_admin)
 @router.put('', response_model=SettingOut)
 def update_settings(payload: SettingUpdate, request: Request, db: Session = Depends(get_db), admin=Depends(get_current_admin)):
     setting = SettingsService.get_system_settings(db)
-    old = {field: getattr(setting, field) for field in payload.model_fields}
+    old = {field: getattr(setting, field) for field in SettingUpdate.model_fields}
     updated = SettingsService.update_settings(db, setting, payload)
     AuditService.log(db, admin.id, 'update', 'settings', str(setting.id), new_value=payload.model_dump(exclude_unset=True), old_value=old, ip_address=request.client.host if request.client else None)
     return updated

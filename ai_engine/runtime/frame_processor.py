@@ -16,9 +16,9 @@ else:
 
 from ai_engine.detectors.eye_detector import EyeDetector
 from ai_engine.detectors.fusion_engine import DrowsinessRuleEngine, FrameMetrics, RuleThresholds
-from ai_engine.detectors.hand_sos_detector import HandSosDetector
+from ai_engine.detectors.hand_sos_detector import HandPrediction, HandSosDetector
 from ai_engine.detectors.head_pose_detector import HeadPoseDetector
-from ai_engine.detectors.mediapipe_sos_detector import MediaPipeSosDetector
+from ai_engine.detectors.mediapipe_sos_detector import MediaPipeSosDetector, MediaPipeSosResult
 from ai_engine.detectors.yawn_detector import YawnDetector
 
 
@@ -60,23 +60,15 @@ class FrameProcessor:
             'height': round(height / frame_height, 4),
         }
 
-    @staticmethod
-    def _is_positive_model_signal(label: str, score: float, threshold: float) -> bool:
-        return label in {'s', 'o'} and score >= threshold
-
     def _build_sos_payload(
         self,
         *,
-        model_result,
-        mediapipe_result,
+        model_result: HandPrediction,
+        mediapipe_result: MediaPipeSosResult,
         frame_width: int,
         frame_height: int,
     ) -> dict:
-        model_positive = self._is_positive_model_signal(
-            model_result.label,
-            model_result.score,
-            self.hand_detector.confidence_threshold,
-        )
+        model_positive = self.hand_detector.is_positive(model_result.label, model_result.score)
 
         if model_positive and mediapipe_result.sos_triggered:
             sos_source = 'model+mediapipe'
@@ -87,11 +79,14 @@ class FrameProcessor:
         else:
             sos_source = 'none'
 
+        model_score = round(model_result.score, 4)
+        model_stable_seconds = round(model_result.stable_seconds, 2)
+        model_bbox = self._normalize_bbox(model_result.bbox, frame_width, frame_height)
         return {
-            'sos_score': round(model_result.score, 4),
+            'sos_score': model_score,
             'sos_label': model_result.label,
-            'sos_stable_seconds': round(model_result.stable_seconds, 2),
-            'sos_bbox': self._normalize_bbox(model_result.bbox, frame_width, frame_height),
+            'sos_stable_seconds': model_stable_seconds,
+            'sos_bbox': model_bbox,
             'sos_source': sos_source,
             'mediapipe_sos_label': mediapipe_result.label,
             'mediapipe_sos_score': round(mediapipe_result.score, 4),
@@ -100,9 +95,9 @@ class FrameProcessor:
             'mediapipe_sos_stage': mediapipe_result.stage,
             'mediapipe_sos_triggered': mediapipe_result.sos_triggered,
             'model_sos_label': model_result.label,
-            'model_sos_score': round(model_result.score, 4),
-            'model_sos_stable_seconds': round(model_result.stable_seconds, 2),
-            'model_sos_bbox': self._normalize_bbox(model_result.bbox, frame_width, frame_height),
+            'model_sos_score': model_score,
+            'model_sos_stable_seconds': model_stable_seconds,
+            'model_sos_bbox': model_bbox,
         }
 
     def process(self, frame):
@@ -116,62 +111,12 @@ class FrameProcessor:
             frame_height=frame_height,
         )
 
-        if self.face_mesh is None:
-            state = self.rule_engine.update(
-                FrameMetrics(
-                    ear=1.0,
-                    mar=0.0,
-                    head_pitch=0.0,
-                    sos_score=model_sos_result.score,
-                    sos_stable_seconds=model_sos_result.stable_seconds,
-                )
-            )
-            return {
-                'ear': 0.0,
-                'mar': 0.0,
-                'head_pitch': 0.0,
-                **sos_payload,
-                'drowsiness_level': state.level,
-                'reason': f'thieu MediaPipe FaceMesh: {self.face_mesh_error}',
-                'sos_triggered': state.sos_triggered or mediapipe_sos_result.sos_triggered,
-                'camera_available': True,
-                'face_detected': False,
-            }
-
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        results = self.face_mesh.process(rgb)
-
-        if not results.multi_face_landmarks:
-            state = self.rule_engine.update(
-                FrameMetrics(
-                    ear=1.0,
-                    mar=0.0,
-                    head_pitch=0.0,
-                    sos_score=model_sos_result.score,
-                    sos_stable_seconds=model_sos_result.stable_seconds,
-                )
-            )
-            return {
-                'ear': 0.0,
-                'mar': 0.0,
-                'head_pitch': 0.0,
-                **sos_payload,
-                'drowsiness_level': state.level,
-                'reason': 'chua nhan dien duoc khuon mat',
-                'sos_triggered': state.sos_triggered or mediapipe_sos_result.sos_triggered,
-                'camera_available': True,
-                'face_detected': False,
-            }
-
-        face = results.multi_face_landmarks[0]
-        h, w, _ = frame.shape
-        coords = [(int(point.x * w), int(point.y * h)) for point in face.landmark]
-        ear = self.eye_detector.detect(coords)
-        mar = self.yawn_detector.detect(coords)
-        head_pitch = self.head_detector.detect_pitch(coords)
+        ear, mar, head_pitch, unavailable_reason = self._face_metrics(frame, frame_width, frame_height)
+        face_detected = unavailable_reason is None
         state = self.rule_engine.update(
             FrameMetrics(
-                ear=ear,
+                # Clear the closed-eye counter when landmarks are unavailable.
+                ear=ear if face_detected else 1.0,
                 mar=mar,
                 head_pitch=head_pitch,
                 sos_score=model_sos_result.score,
@@ -184,8 +129,24 @@ class FrameProcessor:
             'head_pitch': round(head_pitch, 4),
             **sos_payload,
             'drowsiness_level': state.level,
-            'reason': state.reason,
+            'reason': state.reason if face_detected else unavailable_reason,
             'sos_triggered': state.sos_triggered or mediapipe_sos_result.sos_triggered,
             'camera_available': True,
-            'face_detected': True,
+            'face_detected': face_detected,
         }
+
+    def _face_metrics(self, frame, width: int, height: int) -> tuple[float, float, float, str | None]:
+        if self.face_mesh is None:
+            return 0.0, 0.0, 0.0, f'thieu MediaPipe FaceMesh: {self.face_mesh_error}'
+
+        results = self.face_mesh.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+        if not results.multi_face_landmarks:
+            return 0.0, 0.0, 0.0, 'chua nhan dien duoc khuon mat'
+
+        coords = [(int(point.x * width), int(point.y * height)) for point in results.multi_face_landmarks[0].landmark]
+        return (
+            self.eye_detector.detect(coords),
+            self.yawn_detector.detect(coords),
+            self.head_detector.detect_pitch(coords),
+            None,
+        )

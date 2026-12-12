@@ -1,4 +1,4 @@
-import { cx } from './ui';
+import { cx, toneDot } from './ui';
 
 interface StatusSegment {
   label: string;
@@ -17,13 +17,6 @@ const strokeClass = {
   warning: 'stroke-amber-500',
   danger: 'stroke-rose-500',
   info: 'stroke-sky-500',
-};
-
-const dotClass = {
-  success: 'bg-emerald-500',
-  warning: 'bg-amber-500',
-  danger: 'bg-rose-500',
-  info: 'bg-sky-500',
 };
 
 export function StatusDonutChart({
@@ -81,7 +74,7 @@ export function StatusDonutChart({
             <div key={segment.label} className="rounded-2xl bg-slate-900/4 px-4 py-3">
               <div className="flex items-center justify-between gap-4">
                 <div className="flex items-center gap-3 text-sm font-medium text-slate-700">
-                  <span className={cx('h-3 w-3 shrink-0 rounded-full', dotClass[segment.tone])} />
+                  <span className={cx('h-3 w-3 shrink-0 rounded-full', toneDot[segment.tone])} />
                   {segment.label}
                 </div>
                 <div className="text-sm font-semibold text-ink">{segment.value}</div>

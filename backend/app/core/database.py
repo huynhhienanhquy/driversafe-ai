@@ -1,6 +1,8 @@
-﻿from sqlalchemy import create_engine, text
+﻿from collections.abc import Iterator
+
+from sqlalchemy import bindparam, create_engine, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.schema import CreateSchema
 
 from backend.app.core.config import get_settings
@@ -39,12 +41,9 @@ def initialize_schema() -> None:
         Base.metadata.create_all(bind=connection)
 
 
-def get_db():
-    db = SessionLocal()
-    try:
+def get_db() -> Iterator[Session]:
+    with SessionLocal() as db:
         yield db
-    finally:
-        db.close()
 
 
 def repair_sqlite_schema() -> None:
@@ -52,42 +51,25 @@ def repair_sqlite_schema() -> None:
         return
 
     with engine.begin() as connection:
-        user_columns = {row[1] for row in connection.execute(text("PRAGMA table_info('users')"))}
-        if 'session_version' not in user_columns:
-            connection.execute(text("ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1"))
-
-        admin_columns = {row[1] for row in connection.execute(text("PRAGMA table_info('admins')"))}
-        if 'session_version' not in admin_columns:
-            connection.execute(text("ALTER TABLE admins ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1"))
+        for table in ('users', 'admins'):
+            columns = {row[1] for row in connection.execute(text(f'PRAGMA table_info({table})'))}
+            if 'session_version' not in columns:
+                connection.execute(text(f'ALTER TABLE {table} ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1'))
 
 
 def repair_demo_password_hashes() -> None:
     if not is_sqlite:
         return
 
-    driver_hash = get_password_hash('Driver@123')
-    admin_hash = get_password_hash('Admin@123')
-
+    demo_accounts = (
+        ('users', ('driver1@example.com', 'driver2@example.com'), 'Driver@123'),
+        ('admins', ('superadmin@driversafe.local', 'admin@driversafe.local'), 'Admin@123'),
+    )
     with engine.begin() as connection:
-        connection.execute(
-            text(
-                """
-                UPDATE users
-                SET password_hash = :driver_hash
-                WHERE email IN ('driver1@example.com', 'driver2@example.com')
-                  AND password_hash = 'argon2-demo-hash'
-                """
-            ),
-            {'driver_hash': driver_hash},
-        )
-        connection.execute(
-            text(
-                """
-                UPDATE admins
-                SET password_hash = :admin_hash
-                WHERE email IN ('superadmin@driversafe.local', 'admin@driversafe.local')
-                  AND password_hash = 'argon2-demo-hash'
-                """
-            ),
-            {'admin_hash': admin_hash},
-        )
+        for table, emails, password in demo_accounts:
+            condition = "WHERE email IN :emails AND password_hash = 'argon2-demo-hash'"
+            email_list = bindparam('emails', expanding=True)
+            exists = text(f'SELECT 1 FROM {table} {condition} LIMIT 1').bindparams(email_list)
+            if connection.scalar(exists, {'emails': emails}):
+                repair = text(f'UPDATE {table} SET password_hash = :password_hash {condition}').bindparams(email_list)
+                connection.execute(repair, {'emails': emails, 'password_hash': get_password_hash(password)})

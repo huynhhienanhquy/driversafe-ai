@@ -1,4 +1,4 @@
-﻿from collections import deque
+from collections import deque
 from dataclasses import dataclass
 from time import monotonic
 
@@ -42,19 +42,18 @@ class DrowsinessRuleEngine:
         self.yawn_frames = 0
         self.head_nod_frames = 0
         self.yawn_timestamps: deque[float] = deque()
-    # đủ điền kiện 1 lần ngáp
+
     def _register_yawn_if_completed(self) -> None:
         if self.yawn_frames >= self.thresholds.yawn_frames_threshold:
             self.yawn_timestamps.append(monotonic())
         self.yawn_frames = 0
-    # xóa ngáp cũ
+
     def _prune_old_yawns(self) -> None:
         now = monotonic()
         while self.yawn_timestamps and now - self.yawn_timestamps[0] > self.thresholds.yawn_window_seconds:
             self.yawn_timestamps.popleft()
 
     def update(self, metrics: FrameMetrics) -> RuleState:
-        # cộng frame
         self.eye_closed_frames = self.eye_closed_frames + 1 if metrics.ear < self.thresholds.ear_threshold else 0
         self.head_nod_frames = self.head_nod_frames + 1 if metrics.head_pitch > self.thresholds.head_pose_threshold else 0
 
@@ -65,25 +64,19 @@ class DrowsinessRuleEngine:
 
         self._prune_old_yawns()
 
-        level = 0
-        reason = 'normal'
-
-        if self.eye_closed_frames >= self.thresholds.eye_closed_frames_threshold:
-            level = max(level, 2)
-            reason = 'eyes_closed'
-        if len(self.yawn_timestamps) >= self.thresholds.yawn_alert_count_threshold:
-            level = max(level, 1)
-            reason = 'yawn'
-        if self.head_nod_frames >= self.thresholds.head_nod_frames_threshold:
-            level = max(level, 3)
-            reason = 'head_nod'
-        if sum([
-            self.eye_closed_frames >= self.thresholds.eye_closed_frames_threshold,
-            len(self.yawn_timestamps) >= self.thresholds.yawn_alert_count_threshold,
-            self.head_nod_frames >= self.thresholds.head_nod_frames_threshold,
-        ]) >= 2:
-            level = 3
-            reason = 'multi_signal'
+        eyes_closed = self.eye_closed_frames >= self.thresholds.eye_closed_frames_threshold
+        repeated_yawns = len(self.yawn_timestamps) >= self.thresholds.yawn_alert_count_threshold
+        head_nod = self.head_nod_frames >= self.thresholds.head_nod_frames_threshold
+        if sum((eyes_closed, repeated_yawns, head_nod)) >= 2:
+            level, reason = 3, 'multi_signal'
+        elif head_nod:
+            level, reason = 3, 'head_nod'
+        elif eyes_closed:
+            level, reason = 2, 'eyes_closed'
+        elif repeated_yawns:
+            level, reason = 1, 'yawn'
+        else:
+            level, reason = 0, 'normal'
 
         sos_triggered = metrics.sos_score >= 0.7 and metrics.sos_stable_seconds >= self.thresholds.sos_hold_seconds
         return RuleState(

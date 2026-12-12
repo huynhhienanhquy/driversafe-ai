@@ -1,13 +1,10 @@
-import base64
 import json
 from pathlib import Path
 from threading import Lock
 
-import cv2
-import numpy as np
-
 from ai_engine.mediapipe_hand_tracker import MediaPipeHandTracker
 from backend.app.core.config import get_settings
+from backend.app.utils.frames import decode_frame
 
 
 class HandTrackingService:
@@ -28,15 +25,11 @@ class HandTrackingService:
         return json.loads(self.output_path.read_text(encoding='utf-8'))
 
     def infer_from_data_url(self, frame_data_url: str) -> dict:
-        if ',' not in frame_data_url:
-            raise ValueError('Dữ liệu ảnh hand tracking không hợp lệ')
-
-        _, encoded = frame_data_url.split(',', 1)
-        image_bytes = base64.b64decode(encoded)
-        image_array = np.frombuffer(image_bytes, dtype=np.uint8)
-        frame = cv2.imdecode(image_array, cv2.IMREAD_COLOR)
-        if frame is None:
-            raise ValueError('Không giải mã được ảnh từ hand tracking')
+        frame = decode_frame(
+            frame_data_url,
+            invalid_url='Dữ liệu ảnh hand tracking không hợp lệ',
+            invalid_frame='Không giải mã được ảnh từ hand tracking',
+        )
 
         with self.lock:
             result = self.tracker.process_frame(frame, draw=False)

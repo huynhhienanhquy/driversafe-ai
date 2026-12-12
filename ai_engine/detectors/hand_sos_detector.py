@@ -119,6 +119,9 @@ class HandSosDetector:
 
         return hand_boxes
 
+    def is_positive(self, label: str, score: float) -> bool:
+        return label in {'s', 'o'} and score >= self.confidence_threshold
+
     def predict(self, frame) -> HandPrediction:
         label = 'uncertain'
         score = 0.0
@@ -145,18 +148,16 @@ class HandSosDetector:
                     label = str(names[best_idx]).lower()
                     score = float(probs[best_idx])
 
-        if label in {'s', 'o'} and score >= self.confidence_threshold:
+        if self.is_positive(label, score):
             detected_hand_boxes = self._detect_hand_boxes(frame)
             if not self._matches_detected_hand(bbox, detected_hand_boxes):
                 label = 'uncertain'
                 score = 0.0
                 bbox = None
 
-        if label in {'s', 'o'} and score >= self.confidence_threshold:
-            if self.last_positive_label != label:
+        if self.is_positive(label, score):
+            if self.last_positive_label != label or self.last_positive_at is None:
                 self.last_positive_label = label
-                self.last_positive_at = monotonic()
-            elif self.last_positive_at is None:
                 self.last_positive_at = monotonic()
         else:
             self.last_positive_label = None

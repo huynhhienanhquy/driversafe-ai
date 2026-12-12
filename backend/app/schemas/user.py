@@ -108,7 +108,3 @@ class AdminUserOut(BaseModel):
     is_admin: bool
     is_active: bool
     created_at: datetime
-
-
-class UserProfileOut(UserOut):
-    pass

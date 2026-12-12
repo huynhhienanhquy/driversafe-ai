@@ -1,5 +1,5 @@
-from sqlalchemy import func
 from fastapi import APIRouter, Depends
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from backend.app.core.database import get_db
@@ -17,20 +17,25 @@ router = APIRouter()
 
 @router.get('/summary', response_model=AdminDashboardSummary)
 def summary(db: Session = Depends(get_db), admin=Depends(get_current_admin)):
-    total_users = db.query(func.count(User.id)).scalar() or 0
-    total_admins = db.query(func.count(Admin.id)).scalar() or 0
-    total_drowsiness_events = db.query(func.count(DrowsinessEvent.id)).scalar() or 0
-    total_sos_events = db.query(func.count(SosEvent.id)).scalar() or 0
-    total_email = db.query(func.count(EmailLog.id)).scalar() or 0
-    sent_email = db.query(func.count(EmailLog.id)).filter(EmailLog.status == 'sent').scalar() or 0
-    errors = db.query(func.count(SystemLog.id)).filter(SystemLog.log_level.in_(['ERROR', 'CRITICAL'])).scalar() or 0
+    counts = db.execute(select(
+        select(func.count(User.id)).scalar_subquery().label('users'),
+        select(func.count(Admin.id)).scalar_subquery().label('admins'),
+        select(func.count(DrowsinessEvent.id)).scalar_subquery().label('drowsiness'),
+        select(func.count(SosEvent.id)).scalar_subquery().label('sos'),
+        select(func.count(SystemLog.id))
+        .where(SystemLog.log_level.in_(['ERROR', 'CRITICAL']))
+        .scalar_subquery()
+        .label('errors'),
+        func.count(EmailLog.id).label('emails'),
+        func.count(case((EmailLog.status == 'sent', 1))).label('sent'),
+    )).one()
     return AdminDashboardSummary(
-        total_users=total_users,
-        total_admins=total_admins,
-        total_drowsiness_events=total_drowsiness_events,
-        total_sos_events=total_sos_events,
-        email_success_rate=(sent_email / total_email * 100.0) if total_email else 0.0,
-        system_error_count=errors,
+        total_users=counts.users,
+        total_admins=counts.admins,
+        total_drowsiness_events=counts.drowsiness,
+        total_sos_events=counts.sos,
+        email_success_rate=(counts.sent / counts.emails * 100.0) if counts.emails else 0.0,
+        system_error_count=counts.errors,
     )
 
 
@@ -40,7 +45,7 @@ def charts(db: Session = Depends(get_db), admin=Depends(get_current_admin)):
     return {
         'drowsiness_levels': [ChartPoint(label=f'Level {level}', value=count).model_dump() for level, count in drowsiness_levels],
         'sos_status': [
-            {'label': status, 'value': count}
+            ChartPoint(label=status, value=count).model_dump()
             for status, count in db.query(SosEvent.status, func.count(SosEvent.id)).group_by(SosEvent.status).all()
         ],
     }

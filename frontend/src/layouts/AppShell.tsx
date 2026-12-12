@@ -25,6 +25,56 @@ const adminLinks = [
   { to: '/app/admin/manage', label: 'Quản trị dữ liệu', icon: Settings2 },
 ];
 
+const navigationStyles = {
+  desktop: {
+    menu: 'flex flex-wrap items-center gap-2',
+    link: 'inline-flex items-center gap-2 rounded-full border px-4 py-2.5 text-sm font-medium transition',
+    active: 'border-white/30 bg-white/16 text-white',
+    inactive: 'border-white/10 bg-white/5 text-slate-200 hover:bg-white/10',
+    logout: 'inline-flex items-center gap-2 rounded-full bg-white px-4 py-2.5 text-sm font-semibold text-ink transition hover:bg-slate-100',
+    iconSize: 16,
+  },
+  mobile: {
+    menu: 'grid gap-2',
+    link: 'inline-flex items-center gap-3 rounded-2xl px-4 py-3 text-sm font-medium transition',
+    active: 'bg-white/16 text-white',
+    inactive: 'text-slate-200 hover:bg-white/10',
+    logout: 'mt-4 inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-white px-4 py-3 text-sm font-semibold text-ink',
+    iconSize: 18,
+  },
+};
+
+function ShellNavigation({ links, variant, onNavigate, onLogout }: {
+  links: typeof userLinks;
+  variant: keyof typeof navigationStyles;
+  onNavigate?: () => void;
+  onLogout: () => void;
+}) {
+  const styles = navigationStyles[variant];
+  return (
+    <>
+      <nav aria-label="Điều hướng chính" className={styles.menu}>
+        {links.map(({ to, label, icon: Icon }, index) => (
+          <NavLink
+            key={to}
+            to={to}
+            onClick={onNavigate}
+            end={index === 0}
+            className={({ isActive }) => cx(styles.link, isActive ? styles.active : styles.inactive)}
+          >
+            <Icon size={styles.iconSize} />
+            {label}
+          </NavLink>
+        ))}
+      </nav>
+      <button type="button" onClick={() => onLogout()} className={styles.logout}>
+        <LogOut size={16} />
+        Đăng xuất
+      </button>
+    </>
+  );
+}
+
 export function AppShell() {
   const location = useLocation();
   const role = useAuthStore((state) => state.role);
@@ -39,8 +89,9 @@ export function AppShell() {
 
   const links = isAdmin ? adminLinks : userLinks;
 
-  function handleLogout() {
-    logout();
+  function handleMobileNavigate() {
+    setMobileOpen(false);
+    document.getElementById('main-content')?.focus();
   }
 
   return (
@@ -62,7 +113,7 @@ export function AppShell() {
           <div className="relative">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="flex min-w-0 flex-1 items-center gap-3 sm:gap-4">
-                <Link aria-label="Trang tổng quan DriverSafe AI" to={isAdmin ? '/app/admin' : '/app'} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[20px] border border-white/10 bg-white/10 text-white shadow-innerGlass backdrop-blur sm:h-14 sm:w-14">
+                <Link aria-label="Trang tổng quan DriverSafe AI" to={links[0].to} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[20px] border border-white/10 bg-white/10 text-white shadow-innerGlass backdrop-blur sm:h-14 sm:w-14">
                   <ShieldCheck size={28} />
                 </Link>
                 <div>
@@ -76,34 +127,7 @@ export function AppShell() {
               </div>
 
               <div className="hidden items-center gap-3 lg:flex">
-                <nav aria-label="Điều hướng chính" className="flex flex-wrap items-center gap-2">
-                  {links.map((link) => (
-                    <NavLink
-                      key={link.to}
-                      to={link.to}
-                      end={link.to === '/app' || link.to === '/app/admin'}
-                      className={({ isActive }) =>
-                        cx(
-                          'inline-flex items-center gap-2 rounded-full border px-4 py-2.5 text-sm font-medium transition',
-                          isActive
-                            ? 'border-white/30 bg-white/16 text-white'
-                            : 'border-white/10 bg-white/5 text-slate-200 hover:bg-white/10',
-                        )
-                      }
-                    >
-                      <link.icon size={16} />
-                      {link.label}
-                    </NavLink>
-                  ))}
-                </nav>
-                <button
-                  type="button"
-                  onClick={handleLogout}
-                  className="inline-flex items-center gap-2 rounded-full bg-white px-4 py-2.5 text-sm font-semibold text-ink transition hover:bg-slate-100"
-                >
-                  <LogOut size={16} />
-                  Đăng xuất
-                </button>
+                <ShellNavigation links={links} variant="desktop" onLogout={logout} />
               </div>
 
               <button
@@ -125,38 +149,9 @@ export function AppShell() {
               </span>
             </div>
 
-              <div id="mobile-navigation" hidden={!mobileOpen} className="mt-5 rounded-[28px] border border-white/10 bg-white/[0.08] p-4 text-white backdrop-blur lg:hidden">
-                <nav aria-label="Điều hướng chính" className="grid gap-2">
-                  {links.map((link) => (
-                    <NavLink
-                      key={link.to}
-                      to={link.to}
-                      onClick={() => {
-                        setMobileOpen(false);
-                        document.getElementById('main-content')?.focus();
-                      }}
-                      end={link.to === '/app' || link.to === '/app/admin'}
-                      className={({ isActive }) =>
-                        cx(
-                          'inline-flex items-center gap-3 rounded-2xl px-4 py-3 text-sm font-medium transition',
-                          isActive ? 'bg-white/16 text-white' : 'text-slate-200 hover:bg-white/10',
-                        )
-                      }
-                    >
-                      <link.icon size={18} />
-                      {link.label}
-                    </NavLink>
-                  ))}
-                </nav>
-                <button
-                  type="button"
-                  onClick={handleLogout}
-                  className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-white px-4 py-3 text-sm font-semibold text-ink"
-                >
-                  <LogOut size={16} />
-                  Đăng xuất
-                </button>
-              </div>
+            <div id="mobile-navigation" hidden={!mobileOpen} className="mt-5 rounded-[28px] border border-white/10 bg-white/[0.08] p-4 text-white backdrop-blur lg:hidden">
+              <ShellNavigation links={links} variant="mobile" onNavigate={handleMobileNavigate} onLogout={logout} />
+            </div>
           </div>
         </header>
 

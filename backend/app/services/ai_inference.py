@@ -1,17 +1,15 @@
-﻿import base64
 import json
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
 from time import monotonic
 
-import cv2
-import numpy as np
 from sqlalchemy.orm import Session
 
 from ai_engine.runtime.frame_processor import FrameProcessor
 from backend.app.core.config import get_settings
 from backend.app.models.drowsiness_event import DrowsinessEvent
+from backend.app.utils.frames import decode_frame
 
 
 class AiInferenceService:
@@ -23,15 +21,11 @@ class AiInferenceService:
         self.last_logged_state: dict[int, dict[str, float | int]] = {}
 
     def infer_from_data_url(self, frame_data_url: str, db: Session | None = None, user_id: int | None = None) -> dict:
-        if ',' not in frame_data_url:
-            raise ValueError('Dữ liệu ảnh không hợp lệ')
-
-        _, encoded = frame_data_url.split(',', 1)
-        image_bytes = base64.b64decode(encoded)
-        image_array = np.frombuffer(image_bytes, dtype=np.uint8)
-        frame = cv2.imdecode(image_array, cv2.IMREAD_COLOR)
-        if frame is None:
-            raise ValueError('Không giải mã được ảnh từ webcam')
+        frame = decode_frame(
+            frame_data_url,
+            invalid_url='Dữ liệu ảnh không hợp lệ',
+            invalid_frame='Không giải mã được ảnh từ webcam',
+        )
 
         with self.lock:
             result = self.processor.process(frame)

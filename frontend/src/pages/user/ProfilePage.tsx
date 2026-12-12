@@ -13,6 +13,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 
 import { apiClient } from '../../api/client';
+import { apiQuery } from '../../api/queries';
 import { AlertBanner } from '../../components/AlertBanner';
 import { useAuthStore } from '../../store/auth';
 import { getApiErrorMessage } from '../../utils/apiError';
@@ -88,6 +89,8 @@ function validatePasswordForm(form: PasswordForm) {
   return null;
 }
 
+const profileOptions = apiQuery<UserProfile>('/profile/me');
+
 export function ProfilePage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -99,10 +102,7 @@ export function ProfilePage() {
   const updateProfile = useAsyncAction();
   const updatePassword = useAsyncAction();
 
-  const profileQuery = useQuery({
-    queryKey: ['profile-me'],
-    queryFn: async ({ signal }) => (await apiClient.get<UserProfile>('/profile/me', { signal })).data,
-  });
+  const profileQuery = useQuery(profileOptions);
 
   const profile = profileQuery.data;
   const savedForm = profile ? { ...profile, vehicle_info: profile.vehicle_info ?? '' } : emptyForm;
@@ -146,8 +146,8 @@ export function ProfilePage() {
           emergency_contact_phone: form.emergency_contact_phone.trim(),
           vehicle_info: form.vehicle_info.trim(),
         });
-        await queryClient.cancelQueries({ queryKey: ['profile-me'] });
-        queryClient.setQueryData(['profile-me'], response.data);
+        await queryClient.cancelQueries({ queryKey: profileOptions.queryKey });
+        queryClient.setQueryData(profileOptions.queryKey, response.data);
         setDraft(null);
         setProfileMessageType('success');
         setProfileMessage('Đã lưu thay đổi hồ sơ người lái.');

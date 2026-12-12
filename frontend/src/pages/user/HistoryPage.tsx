@@ -3,31 +3,12 @@ import { useDeferredValue, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { CalendarRange, Filter, MailOpen, Search, TriangleAlert } from 'lucide-react';
 
-import { apiClient } from '../../api/client';
+import { drowsinessEvents, emailHistory } from '../../api/queries';
 import { EventTable, type EventTableColumn } from '../../components/EventTable';
-import { cx, toneChip, type UiTone } from '../../components/ui';
+import { StatusBadge } from '../../components/StatusBadge';
+import type { UiTone } from '../../components/ui';
 import { calendarDate, formatEventTime } from '../../utils/eventDate';
-import { parseEventMetadata } from '../../utils/events';
-
-interface DrowsinessEvent {
-  id: number;
-  event_time: string;
-  drowsiness_level: number;
-  alert_triggered: boolean;
-  ear_value: number;
-  mar_value: number;
-  head_value: number;
-  meta_json?: string | null;
-}
-
-interface EmailLog {
-  id: number;
-  recipient_email: string;
-  subject: string;
-  status: string;
-  created_at: string;
-  error_message?: string | null;
-}
+import { parseEventMetadata, toneForEmailStatus } from '../../utils/events';
 
 interface DrowsinessHistoryRow {
   id: number;
@@ -69,20 +50,6 @@ function translateEmailStatus(status: string) {
   }
 }
 
-function toneForEmailStatus(status: string): UiTone {
-  switch (status) {
-    case 'sent':
-    case 'captured':
-      return 'success';
-    case 'failed':
-      return 'danger';
-    case 'pending':
-      return 'warning';
-    default:
-      return 'info';
-  }
-}
-
 function describeDrowsiness(reason: string | undefined) {
   switch (reason) {
     case 'eyes_closed':
@@ -106,15 +73,9 @@ export function HistoryPage() {
 
   const search = useDeferredValue(typeFilter).trim().toLocaleLowerCase('vi');
 
-  const drowsinessQuery = useQuery({
-    queryKey: ['drowsiness-events'],
-    queryFn: async ({ signal }) => (await apiClient.get<DrowsinessEvent[]>('/drowsiness/events', { signal })).data,
-  });
+  const drowsinessQuery = useQuery(drowsinessEvents);
 
-  const emailQuery = useQuery({
-    queryKey: ['history-email'],
-    queryFn: async ({ signal }) => (await apiClient.get<EmailLog[]>('/sos/email-history', { signal })).data,
-  });
+  const emailQuery = useQuery(emailHistory);
 
   const drowsinessRows = useMemo<DrowsinessHistoryRow[]>(
     () =>
@@ -196,9 +157,9 @@ export function HistoryPage() {
       key: 'level',
       header: 'Mức độ',
       render: (row) => (
-        <span className={cx('inline-flex rounded-full px-3 py-1 text-xs font-semibold ring-1', toneChip[row.tone])}>
+        <StatusBadge tone={row.tone}>
           {row.level}
-        </span>
+        </StatusBadge>
       ),
     },
     { key: 'ear', header: 'EAR', render: (row) => row.ear },
@@ -224,9 +185,9 @@ export function HistoryPage() {
       key: 'status',
       header: 'Trạng thái gửi',
       render: (row) => (
-        <span className={cx('inline-flex rounded-full px-3 py-1 text-xs font-semibold ring-1', toneChip[row.tone])}>
+        <StatusBadge tone={row.tone}>
           {row.status}
-        </span>
+        </StatusBadge>
       ),
     },
   ];
@@ -292,7 +253,6 @@ export function HistoryPage() {
         rows={filteredDrowsiness}
         query={drowsinessQuery}
         columns={drowsinessColumns}
-        rowKey={(row) => row.id}
         emptyText="Không có bản ghi buồn ngủ phù hợp bộ lọc."
       />
 
@@ -303,7 +263,6 @@ export function HistoryPage() {
           rows={filteredEmails}
           query={emailQuery}
           columns={emailColumns}
-          rowKey={(row) => row.id}
           emptyText="Không có bản ghi email phù hợp bộ lọc."
           renderAction={(row) => (
             <button
@@ -340,9 +299,9 @@ export function HistoryPage() {
               <div className="rounded-[24px] border border-slate-200 bg-slate-50/70 p-4">
                 <div className="text-xs uppercase tracking-[0.22em] text-slate-500">Trạng thái</div>
                 <div className="mt-2">
-                  <span className={cx('inline-flex rounded-full px-3 py-1 text-xs font-semibold ring-1', toneChip[selectedEmail.tone])}>
+                  <StatusBadge tone={selectedEmail.tone}>
                     {selectedEmail.status}
-                  </span>
+                  </StatusBadge>
                 </div>
               </div>
               <div className="rounded-[24px] border border-slate-200 bg-slate-50/70 p-4">
