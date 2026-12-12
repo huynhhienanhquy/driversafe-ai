@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+/.runtime/
+/.venv*/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+/frontend/node_modules/
+/frontend/dist/
+*.tsbuildinfo
+/storage/db/
+/storage/evidence/
+/storage/logs/
+/tmp-sos-video.mp4

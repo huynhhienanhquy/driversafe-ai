@@ -1,0 +1,36 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    env_file:
+      - .env
+    ports:
+      - '8000:8000'
+    volumes:
+      - ./:/app
+    command: uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+    ports:
+      - '5173:5173'
+    volumes:
+      - ./:/app
+    command: sh -c "cd frontend && npm install && npm run dev -- --host 0.0.0.0 --port 5173"
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: driversafe
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - '5432:5432'
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+volumes:
+  postgres_data:
